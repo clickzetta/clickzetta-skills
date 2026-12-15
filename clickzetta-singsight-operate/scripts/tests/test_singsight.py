@@ -354,6 +354,30 @@ class SingSightCliTest(unittest.TestCase):
         with self.assertRaises(singsight.SingSightError):
             singsight.validate_custom_evaluator(bad)
 
+    def test_custom_evaluator_sql_steps(self):
+        base = {"name": "Rule", "evaluator_config": {"step_prompts": []}}
+        sql = "-- convertible: yes\nINSERT INTO ai_agent_eval_detail (a) SELECT 1;"
+        translated = singsight.validate_custom_evaluator({
+            **base, "evaluator_config": {"step_prompts": [
+                {"step": "write_errors", "type": "SQL", "prompt": "rule", "sql": sql},
+            ]},
+        })
+        self.assertEqual(translated["evaluatorConfig"]["stepPrompts"], [
+            {"step": "write_errors", "prompt": "rule", "type": "SQL", "sql": sql},
+        ])
+        for step in (
+            {"step": "s", "type": "SQL", "prompt": "rule"},
+            {"step": "s", "type": "SQL", "prompt": "rule", "sql": " "},
+            {"step": "s", "prompt": "rule", "sql": sql},
+            {"step": "s", "type": "LLM", "prompt": "rule", "sql": sql},
+            {"step": "s", "type": "PYTHON", "prompt": "rule"},
+        ):
+            with self.subTest(step=step):
+                with self.assertRaises(singsight.SingSightError):
+                    singsight.validate_custom_evaluator({
+                        **base, "evaluator_config": {"step_prompts": [step]},
+                    })
+
     def test_wait_returns_on_terminal_status(self):
         _, out, _ = self.run_cli("eval-status", "7", "--wait", "30")
         self.assertEqual(out["data"]["status"], "COMPLETE")

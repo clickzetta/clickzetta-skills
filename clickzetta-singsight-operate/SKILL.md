@@ -1,11 +1,11 @@
 ---
 name: clickzetta-singsight-operate
 description: |
-  Operate a SingSight AI Agent observability project from the command line: query Trace/Span detail through cz-cli for troubleshooting and latency analysis, and use the SingSight Open API to preview evaluation scope, manage evaluators, run and rerun evaluations, schedule recurring evaluations, compare runs, read results, maintain evaluation datasets, and run regression evaluations. Works without the MCP server.
+  Operate a SingSight AI Agent observability project from the command line: query Trace/Span detail through cz-cli for troubleshooting and latency analysis, and use the SingSight Open API to preview evaluation scope, author and manage evaluators, run and rerun evaluations, schedule recurring evaluations, compare runs, read results, maintain evaluation datasets, and run regression evaluations. Works without the MCP server.
 
   Triggered when the user says "SingSight trace", "debug agent trace", "span causal chain", "run an evaluation", "rerun the evaluation", "schedule an evaluation", "daily evaluation", "pause the schedule", "compare evaluation runs", "evaluation results", "low-score traces", "evaluation dataset", "regression evaluation", "custom evaluator".
 
-  Keywords: singsight, agent observability, trace, span, evaluation, evaluator, eval job, eval run, rerun, schedule, dataset, regression, llm judge, cz-cli
+  Keywords: singsight, agent observability, trace, span, evaluation, evaluator, evaluator authoring, prompt conventions, eval job, eval run, rerun, schedule, dataset, regression, llm judge, cz-cli
 ---
 
 # SingSight Operate
@@ -33,7 +33,7 @@ To connect an agent to SingSight in the first place (sending OpenTelemetry data)
 | `ss filter-options [--filter F]` | Candidate values per filter dimension (max 100 each) | `singsight_list_filter_options` |
 | `ss preview (--filter F \| --dataset-id N)` | Matched count and samples, with evaluation semantics | `singsight_preview_eval_scope` |
 | `ss evaluators [--page --page-size]` | Available evaluators | `singsight_list_evaluators` |
-| `ss create-evaluator --spec S [--yes]` | Create a custom multi-step evaluator (write) | `singsight_create_custom_evaluator` |
+| `ss create-evaluator --spec S [--yes]` | Create a custom multi-step evaluator (write); see [references/evaluator-authoring.md](references/evaluator-authoring.md) for prompt and step conventions | `singsight_create_custom_evaluator` |
 | `ss trigger-eval --name --evaluator-id (--filter F \| --dataset-id N) [--no-run] [--yes]` | Create a job and start its first run; consumes quota (write). `--no-run` only creates it | `singsight_trigger_eval` |
 | `ss trigger-eval --name --evaluator-id --schedule S [--filter F \| --dataset-id N] [--run-now] [--yes]` | Create a scheduled job; it waits for its first fire, `--run-now` also runs it once now on the latest ended window (write) | none |
 | `ss schedule-preview --schedule S [--count N]` | Validate a schedule; next fires and their data windows | none |
@@ -60,6 +60,7 @@ To connect an agent to SingSight in the first place (sending OpenTelemetry data)
 
 - **SQL**: query only tables in the schema returned by `schema-context`. `ai_agent_trace_detail` requires an `event_time` range; `ai_agent_eval_dataset_detail` requires `dataset_tag = '<datasetTag>'`. Add `LIMIT` (at most 100) to detail queries. Do not pass `--write`; this skill is read-only on Lakehouse.
 - **Writes** (`create-evaluator`, `trigger-eval`, `rerun`, `stop-eval`, `update-schedule`, `pause-schedule`, `resume-schedule`, `create-dataset`, `add-traces`, and the three `delete-*`): run without `--yes` first to get the `dry_run` request. Show the key parameters (name, evaluator, data source, sample size) to the user, and after they confirm, rerun the exact same command with `--yes`.
+- **Before `create-evaluator`**: read [references/evaluator-authoring.md](references/evaluator-authoring.md) and run its pre-create checklist (prompt contract, variables, step names, output JSON, score type/range, SQL constraints). SQL steps use `type: "SQL"` and a `sql` script; they require a custom evaluator and are only usable in TRACE live-trace jobs.
 - **Deletes** only when the user explicitly asks to delete that object. The dry run returns `target` (name, status, trace count, ...) and `irreversible: true`; confirm each target with the user. Delete in dependency order: eval jobs, then datasets, then evaluators. The script refuses a dataset or evaluator still referenced by eval jobs (`TARGET_IN_USE`, with the job ids), built-in evaluators (`BUILT_IN_EVALUATOR`), unfinished jobs, and datasets with imports in progress (`TARGET_BUSY`). Deleting an eval job removes only the job record; result rows already written to Lakehouse stay.
 - **Before triggering an evaluation**, run `ss preview` with the same filter or dataset and tell the user the matched count.
 - **Runs**: a job can run many times; each run keeps its own results. A job has at most one queued or running run (`rerun` refuses with `TARGET_BUSY`). A rerun evaluates the job's filter (or the dataset's current contents) with the evaluator's **current** config; `--source-run-id` reuses that run's data window. `eval-results` and `add-traces --job-scope RESULTS` default to the latest `COMPLETE` run; pass `--run-id` to read another one. Before comparing two runs, check `promptHash` in `eval-runs`: a different hash means the evaluator changed between them.
@@ -81,7 +82,7 @@ To connect an agent to SingSight in the first place (sending OpenTelemetry data)
 See [references/workflows.md](references/workflows.md) for steps and example commands:
 
 1. **Trace troubleshooting**: locate failing traces with SQL, rebuild the causal chain from `trace_id` and `parent_span_id`, and report the `span_name` of the user-facing root span, its direct children, and the deepest failing span.
-2. **Live evaluation**: build a filter with `filter-options`, `preview`, pick or create an evaluator, `trigger-eval`, `eval-status --wait`, `eval-results`.
+2. **Live evaluation**: build a filter with `filter-options`, `preview`, pick or create an evaluator ([authoring guide](references/evaluator-authoring.md)), `trigger-eval`, `eval-status --wait`, `eval-results`.
 3. **Rerun and compare runs**: `rerun`, `eval-status --wait`, `eval-runs` for per-run summaries, then `eval-results --run-id` for each run, trace by trace.
 4. **Dataset regression**: `create-dataset`, `add-traces --eval-job-id`, `import-status --wait`, `preview --dataset-id`, `trigger-eval --dataset-id`; rerun that job after each change and compare its runs.
 5. **Scheduled evaluation**: `schedule-preview`, `preview` over the latest window, `trigger-eval --schedule`, then follow `eval-runs`; `pause-schedule` / `resume-schedule` / `update-schedule` as needed.
@@ -100,4 +101,7 @@ See [references/workflows.md](references/workflows.md) for steps and example com
 | `TARGET_NOT_ACTIVE` / `TARGET_NOT_PAUSED` | Pausing a schedule that is not active, or resuming one that is not paused | Check `scheduleStatus` with `eval-status` |
 | Scheduled runs are all `SKIPPED` | Each run takes longer than the interval between fires | Lower the frequency with `update-schedule`, or recreate the job with a lower `--sampling-rate` |
 | `TARGET_BUSY` on rerun | The job already has a queued or running run | `eval-status --wait`, or `stop-eval`, then rerun |
-| Every result of a run is `PARSE_ERROR` | The model returned nothing (often a wrong or unavailable LLM evaluation model) | Check `aiModel` in `eval-run`, fix the project's LLM evaluation model, then rerun |
+| Every result of a run is `PARSE_ERROR` | The model returned nothing (often a wrong or unavailable LLM evaluation model) | Check `aiModel` in `eval-run`, fix the project's LLM evaluation model, then rerun; see [failure handling](references/evaluator-authoring.md#8-failure-handling) |
+| Scores are unstable or the judge misses evidence | Vague rule, no anchors, or extraction mixed with judgment | Add an explicit output contract, rubric anchors and evidence requirement; see [the prompt contract](references/evaluator-authoring.md#3-step-prompt-contract) |
+| A variable is missing or unavailable | Wrong variable for the step kind or job type | Check [the variable tables](references/evaluator-authoring.md#4-variables); replay variables are dataset-replay only |
+| SQL step rejected on save or job create | Script contract violation, or a non-TRACE/non-live/built-in target | See [SQL steps](references/evaluator-authoring.md#7-sql-steps); use a custom evaluator and a TRACE live-trace job |
