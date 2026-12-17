@@ -35,6 +35,7 @@
 1. Write a filter file `f.json` (fields in [filter.md](filter.md)) and check value spelling with `ss filter-options --filter @f.json`.
 2. `ss preview --filter @f.json`: check `totalTraces` and `sampledTraces`. If too many traces match, narrow the time range or add `--sampling-rate 0.2` (and pass the same rate to trigger-eval).
 3. Pick an evaluator: `ss evaluators` (large; use `--full` and browse with `jq '.items[] | {id, name, evaluatorGroup, scoreType}'`).
+   Before creating one, read [evaluator-authoring.md](evaluator-authoring.md) and run its pre-create checklist. The example below is intentionally minimal; the guide covers the prompt contract, variables, multi-step design, scoring, SQL steps and failure handling.
    To create one, write a spec file:
 
    ```json
@@ -50,7 +51,7 @@
    }
    ```
 
-   `{{system:eval_text}}` is the trace text and `{{output:<step>}}` is an earlier step's output. Run `ss create-evaluator --spec @e.json` for the dry run, add `--yes` after the user confirms, and keep the returned `id`.
+   `{{system:eval_text}}` is the trace text and `{{output:<step>}}` is an earlier step's output. For a deterministic rule, replace the step with `{"step": "...", "type": "SQL", "prompt": "<rule description>", "sql": "<script>"}`; see [SQL steps](evaluator-authoring.md#7-sql-steps) for the script contract and restrictions. Run `ss create-evaluator --spec @e.json` for the dry run, add `--yes` after the user confirms, and keep the returned `id`.
 4. `ss trigger-eval --name "<name>" --evaluator-id <id> --filter @f.json` for the dry run (this consumes evaluation quota); add `--yes` after the user confirms and keep the returned job `id`. To set the job up now and run it later, add `--no-run`; start it with `ss rerun <job>`.
 5. `ss eval-status <job> --wait 600` returns once the status is `COMPLETE`, `ERROR`, `STOPPED`, or `ACTIVE` (never run). On timeout the result carries `wait_timed_out: true`; wait again. To cancel, `ss stop-eval <job>` (dry run, confirm, `--yes`); a running run stops after its current step.
 6. `ss eval-results <job> --page-size 20` shows scores and reasoning of the latest complete run; `--max-score 0.5` shows only low scores, and `--order-by score --order ASC` puts the lowest first. For the raw conversation, go back to workflow 1 with the `traceId`.

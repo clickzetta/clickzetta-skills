@@ -390,9 +390,12 @@ def validate_custom_evaluator(spec: Any) -> dict:
         raise _invalid(f"evaluator_config.step_prompts must contain 1-{MAX_EVALUATOR_STEPS} steps.")
     normalized_steps, seen = [], set()
     for index, item in enumerate(steps, start=1):
-        if not isinstance(item, dict) or set(item) != {"step", "prompt"}:
-            raise _invalid(f"step_prompts[{index}] must contain only step and prompt.")
+        if not isinstance(item, dict) or not {"step", "prompt"} <= set(item) <= {"step", "prompt", "type", "sql"}:
+            raise _invalid(f"step_prompts[{index}] must contain step and prompt, and optionally type and sql.")
         step, prompt = item["step"], item["prompt"]
+        step_type = item.get("type", "LLM")
+        if step_type not in {"LLM", "SQL"}:
+            raise _invalid(f"step_prompts[{index}].type must be LLM or SQL.")
         if not isinstance(step, str) or not step.strip():
             raise _invalid(f"step_prompts[{index}].step must be a non-empty string.")
         step = step.strip()
@@ -400,12 +403,20 @@ def validate_custom_evaluator(spec: Any) -> dict:
             raise _invalid(f"step_prompts[{index}].step must be at most {MAX_EVALUATOR_STEP_NAME_LENGTH} characters.")
         if step in seen:
             raise _invalid(f"step_prompts contains duplicate step: {step}")
-        if not isinstance(prompt, str) or not prompt.strip():
+        if not isinstance(prompt, str) or (step_type == "LLM" and not prompt.strip()):
             raise _invalid(f"step_prompts[{index}].prompt must be a non-empty string.")
         if len(prompt) > MAX_EVALUATOR_PROMPT_LENGTH:
             raise _invalid(f"step_prompts[{index}].prompt must be at most {MAX_EVALUATOR_PROMPT_LENGTH} characters.")
         seen.add(step)
-        normalized_steps.append({"step": step, "prompt": prompt})
+        normalized = {"step": step, "prompt": prompt}
+        if step_type == "SQL":
+            sql = item.get("sql")
+            if not isinstance(sql, str) or not sql.strip():
+                raise _invalid(f"step_prompts[{index}].sql is required for a SQL step.")
+            normalized.update({"type": "SQL", "sql": sql})
+        elif "sql" in item:
+            raise _invalid(f"step_prompts[{index}].sql is only allowed when type is SQL.")
+        normalized_steps.append(normalized)
     score_type = spec.get("score_type", "NUMERIC")
     if score_type not in {"NUMERIC", "BOOLEAN", "INTEGER"}:
         raise _invalid("score_type must be NUMERIC, BOOLEAN or INTEGER.")
