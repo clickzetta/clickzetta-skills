@@ -1,4 +1,4 @@
-"""Tests for scripts/singsight.py. Run: python3 -m unittest discover -s clickzetta-singsight-operate/scripts/tests"""
+"""Tests for scripts/singsight.py. Run: python3 -m unittest discover -s skills/singsight-operate/tests"""
 
 import contextlib
 import io
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import singsight  # noqa: E402
 
 TIME = {"time_start": "2026-11-19T00:00:00Z", "time_end": "2026-11-20T00:00:00Z"}
@@ -50,7 +50,7 @@ class FakeSingSight(BaseHTTPRequestHandler):
         if self.path in FakeSingSight.fixtures:
             return self._reply(200, {"success": True, "data": FakeSingSight.fixtures[self.path]})
         if self.path.startswith("/open/api/v1/eval/jobs/404"):
-            return self._reply(200, {"success": False, "code": "8003", "message": "eval job not found"})
+            return self._reply(200, {"success": False, "code": "8003", "message": "评估任务不存在"})
         if self.path.startswith("/open/api/v1/mcp/schema-context"):
             return self._reply(200, {"success": True, "data": {"schema": "proj_schema"}})
         if self.path.startswith("/open/api/v1/eval/jobs/7"):
@@ -66,9 +66,6 @@ class FakeSingSight(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._handle("DELETE")
 
-    def do_PUT(self):
-        self._handle("PUT")
-
 
 FakeSingSight.fixtures = {
     "/open/api/v1/eval/jobs": [
@@ -76,11 +73,6 @@ FakeSingSight.fixtures = {
         {"id": 8, "status": "RUNNING", "datasetId": None, "evaluatorId": 4},
     ],
     "/open/api/v1/eval/jobs/8": {"id": 8, "status": "RUNNING"},
-    "/open/api/v1/eval/jobs/11": {"id": 11, "name": "created only", "status": "ACTIVE"},
-    "/open/api/v1/eval/jobs/12": {"id": 12, "name": "nightly", "status": "COMPLETE", "triggerType": "SCHEDULED",
-                                  "scheduleStatus": "ACTIVE", "nextFireAt": "2026-11-25T18:00:00Z"},
-    "/open/api/v1/eval/jobs/13": {"id": 13, "name": "paused", "status": "COMPLETE", "triggerType": "SCHEDULED",
-                                  "scheduleStatus": "PAUSED"},
     "/open/api/v1/eval/datasets/5": {"id": 5, "name": "used", "activeImports": 0},
     "/open/api/v1/eval/datasets/6": {"id": 6, "name": "free", "datasetTag": "free", "activeImports": 0},
     "/open/api/v1/evaluator": [
@@ -168,7 +160,7 @@ class SingSightCliTest(unittest.TestCase):
         code, out, err = self.run_cli("eval-status", "404")
         self.assertEqual(code, 1)
         self.assertIsNone(out)
-        self.assertEqual(err, {"success": False, "code": "8003", "message": "eval job not found", "retryable": False})
+        self.assertEqual(err, {"success": False, "code": "8003", "message": "评估任务不存在", "retryable": False})
 
     def test_large_lists_are_truncated(self):
         _, out, _ = self.run_cli("eval-jobs")
@@ -194,112 +186,6 @@ class SingSightCliTest(unittest.TestCase):
         self.run_cli("trigger-eval", "--name", "job", "--evaluator-id", "3", "--dataset-id", "9", "--yes")
         self.assertEqual(FakeSingSight.requests[-1]["body"]["datasetId"], 9)
         self.assertNotIn("filter", FakeSingSight.requests[-1]["body"])
-
-    def test_trigger_eval_can_create_without_running(self):
-        _, out, _ = self.run_cli("trigger-eval", "--name", "job", "--evaluator-id", "3",
-                                 "--filter", json.dumps(TIME), "--no-run")
-        self.assertEqual(out["request"]["path"], "/open/api/v1/eval/jobs?runNow=false")
-        _, out, _ = self.run_cli("trigger-eval", "--name", "job", "--evaluator-id", "3", "--filter", json.dumps(TIME))
-        self.assertEqual(out["request"]["path"], "/open/api/v1/eval/jobs")
-
-    def test_trigger_eval_scheduled(self):
-        schedule = {"frequency": {"type": "DAILY", "at_time": "02:00"}, "timezone": "Asia/Shanghai"}
-        _, out, _ = self.run_cli("trigger-eval", "--name", "nightly", "--evaluator-id", "3",
-                                 "--schedule", json.dumps(schedule), "--filter", json.dumps({"has_error": True}))
-        self.assertEqual(out["request"]["path"], "/open/api/v1/eval/jobs")
-        self.assertEqual(out["request"]["body"]["triggerType"], "SCHEDULED")
-        self.assertEqual(out["request"]["body"]["scheduleInfo"], schedule)
-        self.assertEqual(out["request"]["body"]["filter"], {"has_error": True})
-        _, out, _ = self.run_cli("trigger-eval", "--name", "n", "--evaluator-id", "3",
-                                 "--schedule", json.dumps(schedule), "--run-now")
-        self.assertEqual(out["request"]["path"], "/open/api/v1/eval/jobs?runNow=true")
-        self.assertNotIn("filter", out["request"]["body"])
-        for argv in (["--schedule", json.dumps(schedule), "--filter", json.dumps(TIME)],
-                     ["--schedule", json.dumps(schedule), "--granularity", "SESSION"],
-                     ["--schedule", json.dumps(schedule), "--no-run"],
-                     ["--schedule", json.dumps({"frequency": {"type": "MINUTELY"}})],
-                     ["--schedule", json.dumps({**schedule, "overlap_policy": "SKIP"})],
-                     ["--filter", json.dumps(TIME), "--run-now"]):
-            with self.subTest(argv=argv):
-                code, _, err = self.run_cli("trigger-eval", "--name", "n", "--evaluator-id", "3", *argv)
-                self.assertEqual((code, err["code"]), (2, "INVALID_ARGUMENT"))
-        self.assertEqual(FakeSingSight.requests, [])
-
-    def test_schedule_preview_and_update(self):
-        schedule = {"frequency": {"type": "HOURLY", "every": 2}}
-        self.run_cli("schedule-preview", "--schedule", json.dumps(schedule), "--count", "3")
-        self.assertEqual((FakeSingSight.requests[-1]["method"], FakeSingSight.requests[-1]["path"],
-                          FakeSingSight.requests[-1]["body"]),
-                         ("POST", "/open/api/v1/eval/jobs/schedule/preview?count=3", schedule))
-        _, out, _ = self.run_cli("update-schedule", "12", "--schedule", json.dumps(schedule))
-        self.assertEqual(out["request"], {"method": "PUT", "path": "/open/api/v1/eval/jobs/12/schedule", "body": schedule})
-        self.assertEqual(out["target"]["scheduleStatus"], "ACTIVE")
-        self.assertNotIn("irreversible", out)
-        code, _, err = self.run_cli("update-schedule", "7", "--schedule", json.dumps(schedule))
-        self.assertEqual((code, err["code"]), (1, "NOT_SCHEDULED"))
-
-    def test_pause_and_resume_schedule(self):
-        _, out, _ = self.run_cli("pause-schedule", "12")
-        self.assertEqual(out["request"]["path"], "/open/api/v1/eval/jobs/12/schedule/pause")
-        self.assertFalse(any(r["method"] == "PUT" for r in FakeSingSight.requests))
-        self.run_cli("pause-schedule", "12", "--yes")
-        self.assertEqual((FakeSingSight.requests[-1]["method"], FakeSingSight.requests[-1]["path"]),
-                         ("PUT", "/open/api/v1/eval/jobs/12/schedule/pause"))
-        _, out, _ = self.run_cli("resume-schedule", "13")
-        self.assertEqual(out["request"]["path"], "/open/api/v1/eval/jobs/13/schedule/resume")
-        cases = [(["pause-schedule", "13"], "TARGET_NOT_ACTIVE"), (["resume-schedule", "12"], "TARGET_NOT_PAUSED"),
-                 (["pause-schedule", "7"], "NOT_SCHEDULED")]
-        for argv, expected in cases:
-            with self.subTest(argv=argv):
-                code, _, err = self.run_cli(*argv, "--yes")
-                self.assertEqual((code, err["code"]), (1, expected))
-
-    def test_rerun_dry_run_then_queue(self):
-        code, out, _ = self.run_cli("rerun", "7")
-        self.assertEqual(code, 0)
-        self.assertTrue(out["dry_run"])
-        self.assertNotIn("irreversible", out)
-        self.assertEqual(out["target"]["status"], "COMPLETE")
-        self.assertFalse(any(r["method"] == "POST" for r in FakeSingSight.requests))
-
-        self.run_cli("rerun", "7", "--yes")
-        self.assertEqual((FakeSingSight.requests[-1]["method"], FakeSingSight.requests[-1]["path"],
-                          FakeSingSight.requests[-1]["body"]), ("POST", "/open/api/v1/eval/jobs/7/runs", {}))
-        _, out, _ = self.run_cli("rerun", "7", "--source-run-id", "3")
-        self.assertEqual(out["request"]["body"], {"sourceRunId": 3})
-        self.assertIn("sourceRun", out["target"])
-
-    def test_rerun_refuses_a_job_with_an_active_run(self):
-        code, _, err = self.run_cli("rerun", "8")
-        self.assertEqual((code, err["code"]), (1, "TARGET_BUSY"))
-
-    def test_stop_eval_only_for_active_jobs(self):
-        code, _, err = self.run_cli("stop-eval", "7")
-        self.assertEqual(err["code"], "TARGET_NOT_RUNNING")
-        _, out, _ = self.run_cli("stop-eval", "8")
-        self.assertEqual(out["request"], {"method": "PUT", "path": "/open/api/v1/eval/jobs/8/stop", "body": None})
-        self.assertFalse(any(r["method"] == "PUT" for r in FakeSingSight.requests))
-        self.run_cli("stop-eval", "8", "--yes")
-        self.assertEqual(FakeSingSight.requests[-1]["method"], "PUT")
-
-    def test_run_history_and_results_of_a_run(self):
-        self.run_cli("eval-runs", "7")
-        self.assertEqual(FakeSingSight.requests[-1]["path"], "/open/api/v1/eval/jobs/7/runs?page=1&pageSize=20")
-        self.run_cli("eval-run", "7", "3")
-        self.assertEqual(FakeSingSight.requests[-1]["path"], "/open/api/v1/eval/jobs/7/runs/3")
-        self.run_cli("eval-results", "7", "--run-id", "3", "--order-by", "score", "--order", "ASC")
-        self.assertEqual(FakeSingSight.requests[-1]["path"],
-                         "/open/api/v1/eval/jobs/7/results?page=1&pageSize=20&runId=3&orderBy=score&order=ASC")
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_info:
-            singsight.main(["eval-results", "7", "--order-by", "raw_result"])
-        self.assertEqual(exit_info.exception.code, 2)
-
-    def test_job_created_without_a_run_is_idle(self):
-        _, out, _ = self.run_cli("eval-status", "11", "--wait", "30")
-        self.assertEqual(out["data"]["status"], "ACTIVE")
-        self.assertNotIn("wait_timed_out", out["data"])
-        _, out, _ = self.run_cli("delete-eval-job", "11")
-        self.assertTrue(out["dry_run"])
 
     def test_eval_source_must_be_exactly_one(self):
         code, _, err = self.run_cli("preview", "--filter", json.dumps(TIME), "--dataset-id", "1")
@@ -329,14 +215,10 @@ class SingSightCliTest(unittest.TestCase):
     def test_add_traces_payloads(self):
         _, out, _ = self.run_cli("add-traces", "5", "--eval-job-id", "7", "--max-score", "0.5")
         self.assertEqual(out["request"]["body"], {"evalJobId": 7, "jobScope": "RESULTS", "maxScore": 0.5})
-        _, out, _ = self.run_cli("add-traces", "5", "--eval-job-id", "7", "--run-id", "3")
-        self.assertEqual(out["request"]["body"], {"evalJobId": 7, "jobScope": "RESULTS", "runId": 3})
         ids = "a" * 32 + "," + "b" * 32 + "," + "a" * 32
         _, out, _ = self.run_cli("add-traces", "5", "--trace-ids", ids)
         self.assertEqual(out["request"]["body"], {"traceIds": ["a" * 32, "b" * 32]})
         for argv in (["--eval-job-id", "7", "--job-scope", "FILTER", "--min-score", "0.1"],
-                     ["--eval-job-id", "7", "--job-scope", "FILTER", "--run-id", "3"],
-                     ["--trace-ids", "a" * 32, "--run-id", "3"],
                      ["--eval-job-id", "7", "--trace-ids", "a" * 32],
                      ["--trace-ids", "xyz"],
                      ["--trace-ids", ",".join(f"{i:032x}" for i in range(101))]):
@@ -355,28 +237,17 @@ class SingSightCliTest(unittest.TestCase):
             singsight.validate_custom_evaluator(bad)
 
     def test_custom_evaluator_sql_steps(self):
-        base = {"name": "Rule", "evaluator_config": {"step_prompts": []}}
-        sql = "-- convertible: yes\nINSERT INTO ai_agent_eval_detail (a) SELECT 1;"
-        translated = singsight.validate_custom_evaluator({
-            **base, "evaluator_config": {"step_prompts": [
-                {"step": "write_errors", "type": "SQL", "prompt": "rule", "sql": sql},
-            ]},
-        })
-        self.assertEqual(translated["evaluatorConfig"]["stepPrompts"], [
-            {"step": "write_errors", "prompt": "rule", "type": "SQL", "sql": sql},
-        ])
-        for step in (
-            {"step": "s", "type": "SQL", "prompt": "rule"},
-            {"step": "s", "type": "SQL", "prompt": "rule", "sql": " "},
-            {"step": "s", "prompt": "rule", "sql": sql},
-            {"step": "s", "type": "LLM", "prompt": "rule", "sql": sql},
-            {"step": "s", "type": "PYTHON", "prompt": "rule"},
-        ):
-            with self.subTest(step=step):
-                with self.assertRaises(singsight.SingSightError):
-                    singsight.validate_custom_evaluator({
-                        **base, "evaluator_config": {"step_prompts": [step]},
-                    })
+        steps = [{"step": "rule", "type": "SQL", "prompt": "", "sql": "-- convertible: yes\nINSERT INTO x;"},
+                 {"step": "final_step", "prompt": "汇总 {{output:rule}}"}]
+        payload = singsight.validate_custom_evaluator({"name": "E", "evaluator_config": {"step_prompts": steps}})
+        self.assertEqual(payload["evaluatorConfig"]["stepPrompts"][0],
+                         {"step": "rule", "prompt": "", "type": "SQL", "sql": "-- convertible: yes\nINSERT INTO x;"})
+        self.assertEqual(payload["evaluatorConfig"]["stepPrompts"][1], {"step": "final_step", "prompt": "汇总 {{output:rule}}"})
+        for bad_step in ({"step": "r", "type": "SQL", "prompt": "x"},
+                         {"step": "r", "type": "PY", "prompt": "x"},
+                         {"step": "r", "prompt": "x", "sql": "INSERT"}):
+            with self.subTest(step=bad_step), self.assertRaises(singsight.SingSightError):
+                singsight.validate_custom_evaluator({"name": "E", "evaluator_config": {"step_prompts": [bad_step]}})
 
     def test_wait_returns_on_terminal_status(self):
         _, out, _ = self.run_cli("eval-status", "7", "--wait", "30")

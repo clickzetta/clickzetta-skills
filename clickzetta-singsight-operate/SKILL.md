@@ -1,107 +1,91 @@
 ---
 name: clickzetta-singsight-operate
-description: |
-  Operate a SingSight AI Agent observability project from the command line: query Trace/Span detail through cz-cli for troubleshooting and latency analysis, and use the SingSight Open API to preview evaluation scope, author and manage evaluators, run and rerun evaluations, schedule recurring evaluations, compare runs, read results, maintain evaluation datasets, and run regression evaluations. Works without the MCP server.
-
-  Triggered when the user says "SingSight trace", "debug agent trace", "span causal chain", "run an evaluation", "rerun the evaluation", "schedule an evaluation", "daily evaluation", "pause the schedule", "compare evaluation runs", "evaluation results", "low-score traces", "evaluation dataset", "regression evaluation", "custom evaluator".
-
-  Keywords: singsight, agent observability, trace, span, evaluation, evaluator, evaluator authoring, prompt conventions, eval job, eval run, rerun, schedule, dataset, regression, llm judge, cz-cli
+description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、管理评估器和数据集，通过 Open API 下载冻结样本到本地执行 Agent、回报执行结果、比较原始 Trace 或历史回放轮次。用户需要 SingSight 排障、评估、数据集回放或版本回归验证时使用。"
 ---
 
-# SingSight Operate
+# SingSight
 
-Two kinds of commands cover SingSight trace analysis and evaluation without the MCP server:
+不依赖 MCP server，用两类命令完成 SingSight 的 Trace 分析和评估：
 
-- **SQL**: `ss sql` runs `cz-cli sql` pinned to the project's cz-cli profile, workspace, and schema (read-only).
-- **Open API**: every other `ss` subcommand calls the SingSight Open API (evaluations, evaluators, datasets).
+- **SQL 查询**：`singsight.py sql` 调用 `cz-cli sql`，并固定使用项目绑定的 cz-cli profile、workspace 和 schema（只读）。
+- **Open API**：`singsight.py` 的其余子命令调用 SingSight Open API（评估、评估器、数据集、样本回放和比较）。
 
-Below, `ss` means `python3 <skill_dir>/scripts/singsight.py` (Python 3.11+, standard library only).
+下文 `ss` 指本 skill 目录下的 `scripts/singsight.py`（`python3 <skill_dir>/scripts/singsight.py`，需要 Python 3.11+）。
 
-To connect an agent to SingSight in the first place (sending OpenTelemetry data), use `singsight-install`.
+## 开始前
 
-## Before you start
+1. 运行 `ss config`。报 `SINGSIGHT_NOT_CONFIGURED` 时，让用户按 [references/config.example.toml](references/config.example.toml) 创建 `~/.clickzetta/singsight.toml`（权限 600），不要替用户编造 API Key。
+2. 需要 SQL 查询时，运行 `ss schema-context` 获取项目 schema、表结构、分区键和查询规则（缓存 24 小时，`--refresh` 强制刷新）。返回的 `queryRules` 是为 MCP 写的，其中的工具名按下表换成本 skill 的命令。纯 Open API 回放不需要 cz-cli 或 schema 查询。
 
-1. Run `ss config`. On `SINGSIGHT_NOT_CONFIGURED`, ask the user to create `~/.clickzetta/singsight.toml` (mode 600) from [references/config.md](references/config.md). Never invent an API key. The key must be an **Access** key; Ingest keys cannot exchange tokens.
-2. Run `ss schema-context` for the project schema, tables, columns, partition keys, and query rules (cached for 24 hours; `--refresh` bypasses the cache). The returned `queryRules` name MCP tools; map them to the commands below.
+## 命令
 
-## Commands
-
-| Command | Purpose | MCP tool |
+| 命令 | 作用 | 对应 MCP tool |
 |---|---|---|
-| `ss sql "<SQL>"` / `ss sql -f q.sql` | Read-only SQL through cz-cli | `LH_execute_query` |
-| `ss schema-context` | Schema, tables, columns, query rules | `singsight_schema_context` |
-| `ss filter-options [--filter F]` | Candidate values per filter dimension (max 100 each) | `singsight_list_filter_options` |
-| `ss preview (--filter F \| --dataset-id N)` | Matched count and samples, with evaluation semantics | `singsight_preview_eval_scope` |
-| `ss evaluators [--page --page-size]` | Available evaluators | `singsight_list_evaluators` |
-| `ss create-evaluator --spec S [--yes]` | Create a custom multi-step evaluator (write); see [references/evaluator-authoring.md](references/evaluator-authoring.md) for prompt and step conventions | `singsight_create_custom_evaluator` |
-| `ss trigger-eval --name --evaluator-id (--filter F \| --dataset-id N) [--no-run] [--yes]` | Create a job and start its first run; consumes quota (write). `--no-run` only creates it | `singsight_trigger_eval` |
-| `ss trigger-eval --name --evaluator-id --schedule S [--filter F \| --dataset-id N] [--run-now] [--yes]` | Create a scheduled job; it waits for its first fire, `--run-now` also runs it once now on the latest ended window (write) | none |
-| `ss schedule-preview --schedule S [--count N]` | Validate a schedule; next fires and their data windows | none |
-| `ss update-schedule JOB --schedule S [--yes]` | Replace a scheduled job's schedule (write) | none |
-| `ss pause-schedule JOB [--yes]` / `ss resume-schedule JOB [--yes]` | Pause or resume a schedule (write) | none |
-| `ss rerun JOB [--source-run-id R] [--yes]` | Queue another run of a job (scheduled job: run now); consumes quota (write) | none |
-| `ss stop-eval JOB [--yes]` | Stop the job's queued or running run (write) | none |
-| `ss eval-status JOB [--wait SEC]` | Status, current step, error of the job's latest run | `singsight_get_eval_status` |
-| `ss eval-jobs [--page --page-size]` | Evaluation jobs | `singsight_list_eval_jobs` |
-| `ss eval-runs JOB [--page --page-size]` | Run history, newest first, with per-run summary (units, errors, average score, pass rate) | none |
-| `ss eval-run JOB RUN` | One run, including the evaluator snapshot (steps and prompts) it ran with | none |
-| `ss eval-results JOB [--run-id R --order-by F --order ASC\|DESC --min-score --max-score --service-name --page --page-size]` | Per-item scores and reasoning of one run | none |
-| `ss datasets` | Evaluation datasets, including `datasetTag` | `singsight_list_datasets` |
-| `ss create-dataset --name [--tag --description] [--yes]` | Create an empty dataset (write) | `singsight_create_dataset` |
-| `ss add-traces DS (--eval-job-id J [--job-scope --run-id --min-score --max-score] \| --trace-ids IDS) [--yes]` | Import traces asynchronously (write, safe to retry) | `singsight_add_traces_to_dataset` |
-| `ss import-status IMPORT [--wait SEC]` | Import status | `singsight_get_dataset_import_status` |
-| `ss delete-eval-job JOB [--yes]` | Delete an evaluation job without an active run, with its run history (write, irreversible) | none |
-| `ss delete-dataset DS [--yes]` | Delete a dataset and its trace snapshot (write, irreversible) | none |
-| `ss delete-evaluator ID [--yes]` | Delete a custom evaluator (write, irreversible) | none |
+| `ss sql "<SQL>"` / `ss sql -f q.sql` | 只读 SQL，经 cz-cli 执行 | `LH_execute_query` |
+| `ss schema-context` | schema、表、字段、查询规则 | `singsight_schema_context` |
+| `ss filter-options [--filter F]` | 各筛选维度候选值（每维最多 100） | `singsight_list_filter_options` |
+| `ss preview (--filter F \| --dataset-id N)` | 按评估语义预览命中数量和样本 | `singsight_preview_eval_scope` |
+| `ss evaluators [--page --page-size]` | 可用评估器 | `singsight_list_evaluators` |
+| `ss create-evaluator --spec S [--yes]` | 创建自定义多步骤评估器（写） | `singsight_create_custom_evaluator` |
+| `ss trigger-eval --name --evaluator-id (--filter F \| --dataset-id N) [--yes]` | 创建并启动评估，消耗配额（写） | `singsight_trigger_eval` |
+| `ss eval-status JOB [--wait SEC]` | 评估状态、当前步骤、错误 | `singsight_get_eval_status` |
+| `ss eval-jobs [--page --page-size]` | 评估任务列表 | `singsight_list_eval_jobs` |
+| `ss eval-results JOB [--min-score --max-score --service-name --page --page-size]` | 逐条评估结果（分数、理由） | 无（MCP 未提供） |
+| `ss datasets` | 评估数据集列表（含 datasetTag） | `singsight_list_datasets` |
+| `ss create-dataset --name [--tag --description] [--yes]` | 创建空数据集（写） | `singsight_create_dataset` |
+| `ss add-traces DS (--eval-job-id J [--job-scope --min-score --max-score] \| --trace-ids IDS) [--yes]` | 异步导入 Trace（写，可重试） | `singsight_add_traces_to_dataset` |
+| `ss import-status IMPORT [--wait SEC]` | 导入状态 | `singsight_get_dataset_import_status` |
+| `ss delete-eval-job JOB [--yes]` | 删除已结束的评估任务（写，不可恢复） | 无 |
+| `ss delete-dataset DS [--yes]` | 删除数据集及其 Trace 快照（写，不可恢复） | 无 |
+| `ss delete-evaluator ID [--yes]` | 删除自定义评估器（写，不可恢复） | 无 |
 
-`--filter`, `--spec`, `--schedule`, and `--evaluator-params` accept inline JSON, `@path`, or `-` (stdin). See [references/filter.md](references/filter.md) for filter fields. `--trace-ids` accepts a comma-separated list or `@path`. Add `--project NAME` when the config has several projects.
+`--filter`、`--spec`、`--evaluator-params` 接受内联 JSON、`@文件路径` 或 `-`（stdin）。filter 写法见 [references/filter.md](references/filter.md)。`--trace-ids` 接受逗号分隔列表或 `@文件`。多项目时加 `--project NAME`。
 
-## Rules
+## 样本回放与版本比较
 
-- **SQL**: query only tables in the schema returned by `schema-context`. `ai_agent_trace_detail` requires an `event_time` range; `ai_agent_eval_dataset_detail` requires `dataset_tag = '<datasetTag>'`. Add `LIMIT` (at most 100) to detail queries. Do not pass `--write`; this skill is read-only on Lakehouse.
-- **Writes** (`create-evaluator`, `trigger-eval`, `rerun`, `stop-eval`, `update-schedule`, `pause-schedule`, `resume-schedule`, `create-dataset`, `add-traces`, and the three `delete-*`): run without `--yes` first to get the `dry_run` request. Show the key parameters (name, evaluator, data source, sample size) to the user, and after they confirm, rerun the exact same command with `--yes`.
-- **Before `create-evaluator`**: read [references/evaluator-authoring.md](references/evaluator-authoring.md) and run its pre-create checklist (prompt contract, variables, step names, output JSON, score type/range, SQL constraints). SQL steps use `type: "SQL"` and a `sql` script; they require a custom evaluator and are only usable in TRACE live-trace jobs.
-- **Deletes** only when the user explicitly asks to delete that object. The dry run returns `target` (name, status, trace count, ...) and `irreversible: true`; confirm each target with the user. Delete in dependency order: eval jobs, then datasets, then evaluators. The script refuses a dataset or evaluator still referenced by eval jobs (`TARGET_IN_USE`, with the job ids), built-in evaluators (`BUILT_IN_EVALUATOR`), unfinished jobs, and datasets with imports in progress (`TARGET_BUSY`). Deleting an eval job removes only the job record; result rows already written to Lakehouse stay.
-- **Before triggering an evaluation**, run `ss preview` with the same filter or dataset and tell the user the matched count.
-- **Runs**: a job can run many times; each run keeps its own results. A job has at most one queued or running run (`rerun` refuses with `TARGET_BUSY`). A rerun evaluates the job's filter (or the dataset's current contents) with the evaluator's **current** config; `--source-run-id` reuses that run's data window. `eval-results` and `add-traces --job-scope RESULTS` default to the latest `COMPLETE` run; pass `--run-id` to read another one. Before comparing two runs, check `promptHash` in `eval-runs`: a different hash means the evaluator changed between them.
-- **Scheduled jobs** fire on `--schedule` ([references/schedule.md](references/schedule.md)); each fire is one run that evaluates one data window, so the filter carries no `time_start` / `time_end` / `date_range_days`, and granularity is TRACE or SPAN. Each fire evaluates the previous full period (a daily 02:00 fire: the previous day 00:00 ~ 24:00); there is no window setting, and the server rejects unknown schedule fields. Traces and spans count toward the window they end in, so a trace is scored only after it has finished. Run `ss schedule-preview` first and show the user the next fires and their windows. Every fire consumes quota; say how often it fires. A fire while the previous run is still going is recorded as a `SKIPPED` run. Whoever creates, edits or resumes the schedule becomes its owner, and fires run with the owner's permission; if the owner loses it, the schedule pauses and `scheduleMessage` says why. `rerun` on a scheduled job runs it once now on the latest window that has ended; `--source-run-id` re-evaluates that run's window (for example a `SKIPPED` or `ERROR` fire). `add-traces --job-scope FILTER` is not available for scheduled jobs; use `RESULTS` with `--run-id`.
-- **Job status** is that of its latest run: `ACTIVE` (created with `--no-run`, never run), `QUEUED`, `RUNNING`, `STOPPING`, `COMPLETE`, `ERROR`, `STOPPED`. Scheduled jobs also have `scheduleStatus` (`ACTIVE`, `PAUSED`, `ENDED`) and `nextFireAt`. An `ERROR` whose message says the run was interrupted means the executing instance went away; rerun the job.
-- **Do not hand-write evaluation SQL**; evaluations run only through `trigger-eval`.
-- **Adding traces to a dataset**: prefer `--eval-job-id` (for example, only low scores with `--max-score 0.5`). The source job must evaluate live traces, not a dataset. `--trace-ids` is capped at 100 and meant for a few hand-picked traces; do not pass large SQL results one by one.
-- **Time** is always UTC ISO 8601 with a timezone (for example `2026-11-19T00:00:00Z`); say it is UTC when showing times to the user.
+使用 [references/replay.md](references/replay.md) 完成下载、本地执行、状态恢复和比较。命令均使用项目 Access Key 换取 JWT，无需另配 Token。
 
-## Output
+| 命令 | 作用 |
+|---|---|
+| `ss dataset-items DS` / `ss save-dataset-item DS --spec @sample.json` | 读取结构化样本 / 新增金标；编辑加 `--item-id` 和 spec 中的 `revision` |
+| `ss replay-create --dataset-id DS --agent-version V --idempotency-key K` | 创建冻结轮次；可传 `--item-ids` 或 `--source-run-id` |
+| `ss replay-runs --dataset-id DS` / `ss replay-status RUN [--wait SEC]` | 轮次列表 / 状态 |
+| `ss replay-items RUN` / `ss replay-export RUN --output samples.json` | 分页读取执行输入 / 完整下载所有页，不截断输入，不含金标 |
+| `ss replay-execute --manifest samples.json --adapter my_agent:run --journal run.json` | 用本地 adapter 执行、登记 attempt、回报成功/失败并结束批次 |
+| `ss replay-attempts RUN` / `ss replay-attempt-create RUN --item-id ITEM` | 查执行记录 / 显式登记重试 |
+| `ss replay-attempt-finish RUN ATTEMPT --status STATUS [--trace-id ID --error-message TEXT]` | 补报已有执行结果，不再调用 Agent |
+| `ss replay-complete RUN` / `ss replay-reconcile RUN` | 声明执行结束 / 重新对账 |
+| `ss comparison-create --current-run-id RUN --evaluator-id ID [--baseline-run-id RUN]` | 用同一评分配置评估两侧；不传基线轮次表示原始 Trace |
+| `ss comparisons --dataset-id DS` / `ss comparison-status ID [--wait SEC]` | 比较列表 / 汇总 |
+| `ss comparison-items ID [--verdict REGRESSED]` / `ss comparison-spans ID ITEM --side CURRENT` | 逐样本分数变化 / 冻结 Trace 下钻 |
 
-- Success: one JSON line on stdout, `{"success": true, "data": ...}`. `eval-results` data includes the `runId` it read. Lists longer than 100 items and strings longer than 4000 characters are truncated and marked `"truncated": true`.
-- Results over 48 KB (`--max-bytes` to change), or any result with `--full`, are written to a private file under the cache directory, and stdout returns only `output_file`. Read the parts you need with `jq` or `grep` instead of printing the whole file.
-- Failure: one JSON line on stderr, `{"success": false, "code", "message", "retryable", "next_action"}`. Exit code 2 for invalid arguments, 1 otherwise. Retry once when `retryable` is true.
-- `ss sql` passes through cz-cli output and exit code.
+回放写命令默认 dry run，`--yes` 执行。先展示指定项目、冻结轮次/样本数、Agent 版本、adapter、比较基线和评分口径。用户已授权完整回放时，在该范围内执行登记、回调和结束批次，不逐条重复确认；授权不覆盖额外样本、未知 adapter 或新的评分配置。只读下载可直接执行。
 
-## Workflows
+`replay-execute` 只接受与服务端冻结内容一致的导出文件；已有 attempt 或本地 journal 时拒绝整批重跑。恢复时先查 `replay-attempts` 和 journal，用 `replay-attempt-finish` 补报；新执行需显式创建新 attempt。不要因为回调超时再次调用 Agent。导出/执行接口不存在时，报告服务版本不支持，不能回退到重放截断的 Trace 预览。
 
-See [references/workflows.md](references/workflows.md) for steps and example commands:
+## 必须遵守
 
-1. **Trace troubleshooting**: locate failing traces with SQL, rebuild the causal chain from `trace_id` and `parent_span_id`, and report the `span_name` of the user-facing root span, its direct children, and the deepest failing span.
-2. **Live evaluation**: build a filter with `filter-options`, `preview`, pick or create an evaluator ([authoring guide](references/evaluator-authoring.md)), `trigger-eval`, `eval-status --wait`, `eval-results`.
-3. **Rerun and compare runs**: `rerun`, `eval-status --wait`, `eval-runs` for per-run summaries, then `eval-results --run-id` for each run, trace by trace.
-4. **Dataset regression**: `create-dataset`, `add-traces --eval-job-id`, `import-status --wait`, `preview --dataset-id`, `trigger-eval --dataset-id`; rerun that job after each change and compare its runs.
-5. **Scheduled evaluation**: `schedule-preview`, `preview` over the latest window, `trigger-eval --schedule`, then follow `eval-runs`; `pause-schedule` / `resume-schedule` / `update-schedule` as needed.
+- **SQL**：只查 `schema-context` 返回的 schema 下的表；`ai_agent_trace_detail` 必须带 `event_time` 范围，`ai_agent_eval_dataset_detail` 必须带 `dataset_tag = '<datasetTag>'`；明细查询加 `LIMIT`，不超过 100。不要用 `--write`，本 skill 只读。
+- **写操作**（`create-evaluator`、`trigger-eval`、`create-dataset`、`add-traces` 和三个 `delete-*`）：先不带 `--yes` 运行，得到 `dry_run` 请求体；把关键参数（名称、评估器、数据源、样本量）给用户确认后，再用完全相同的参数加 `--yes` 执行。
+- **删除**只在用户明确要求删除某个对象时执行。dry run 返回 `target`（名称、状态、Trace 数等）和 `irreversible: true`，逐个向用户确认目标后再加 `--yes`。依赖顺序是评估任务 → 数据集 → 评估器：仍被评估任务引用的数据集或评估器会被拒绝（`TARGET_IN_USE`，返回引用它的 job id）；内置评估器不能删除；未结束的评估任务和有导入进行中的数据集也会被拒绝（`TARGET_BUSY`）。删除评估任务只删除任务记录，Lakehouse 中已写入的评估结果明细不会清理。
+- **触发评估前**用同一个 filter 或 dataset_id 运行 `ss preview`，把命中数量告诉用户。
+- **不要自己拼评估 SQL**；评估只通过 `trigger-eval`。
+- **向数据集加 Trace** 优先用 `--eval-job-id`（如只收低分样本 `--max-score 0.5`）；`--trace-ids` 最多 100 条，只用于少量手工挑选的 Trace，不要把 SQL 查出的大批 trace_id 逐个传入。
+- **时间**一律用带时区的 UTC ISO 8601（如 `2026-11-19T00:00:00Z`）；向用户展示时说明是 UTC。
 
-## FAQ
+## 输出约定
 
-| Issue | Cause | Solution |
-|---|---|---|
-| `SINGSIGHT_NOT_CONFIGURED` | No config file, unknown project, or missing key | Create `~/.clickzetta/singsight.toml`; pass `--project` |
-| `UPSTREAM_AUTH_ERROR` / HTTP 401 | Ingest key used, or key revoked | Use an Access key from the project's API Keys settings |
-| `ss sql` reads the wrong data | cz-cli profile points at another workspace | Set `workspace` in the project config; it overrides the profile |
-| `WRITE_NOT_ALLOWED` from cz-cli | SQL is not read-only | This skill does not write to Lakehouse; use Open API commands |
-| add-traces rejected: job is based on a dataset | Source eval job evaluated a dataset | Use a live-trace eval job, or evaluate that dataset directly |
-| `TARGET_IN_USE` on delete | Eval jobs still reference the dataset or evaluator | Delete those jobs first |
-| `NOT_SCHEDULED` | The job is manual | Use `rerun`, or create a scheduled job with `trigger-eval --schedule` |
-| `TARGET_NOT_ACTIVE` / `TARGET_NOT_PAUSED` | Pausing a schedule that is not active, or resuming one that is not paused | Check `scheduleStatus` with `eval-status` |
-| Scheduled runs are all `SKIPPED` | Each run takes longer than the interval between fires | Lower the frequency with `update-schedule`, or recreate the job with a lower `--sampling-rate` |
-| `TARGET_BUSY` on rerun | The job already has a queued or running run | `eval-status --wait`, or `stop-eval`, then rerun |
-| Every result of a run is `PARSE_ERROR` | The model returned nothing (often a wrong or unavailable LLM evaluation model) | Check `aiModel` in `eval-run`, fix the project's LLM evaluation model, then rerun; see [failure handling](references/evaluator-authoring.md#8-failure-handling) |
-| Scores are unstable or the judge misses evidence | Vague rule, no anchors, or extraction mixed with judgment | Add an explicit output contract, rubric anchors and evidence requirement; see [the prompt contract](references/evaluator-authoring.md#3-step-prompt-contract) |
-| A variable is missing or unavailable | Wrong variable for the step kind or job type | Check [the variable tables](references/evaluator-authoring.md#4-variables); replay variables are dataset-replay only |
-| SQL step rejected on save or job create | Script contract violation, or a non-TRACE/non-live/built-in target | See [SQL steps](references/evaluator-authoring.md#7-sql-steps); use a custom evaluator and a TRACE live-trace job |
+- 成功：stdout 一行 JSON `{"success": true, "data": ...}`。列表超过 100 项或字符串超过 4000 字符会截断并带 `"truncated": true`。
+- 结果超过 48KB（`--max-bytes` 可调）或使用 `--full` 时，完整结果写入缓存目录文件，stdout 只返回 `output_file`；用 `jq`/`grep` 读取需要的部分，不要整份打印。
+- 失败：stderr 一行 JSON `{"success": false, "code", "message", "retryable", "next_action"}`；参数错误退出码 2，其他错误 1。`retryable: true` 的只读请求可以重试一次；回放写入的结果不明确时先查状态，不自动重试 Agent 或新建比较。
+- `replay-export --output` 写完整执行清单，`replay-execute --journal` 写执行台账，均为 600 权限且拒绝覆盖已有文件，不受摘要输出截断限制。执行 adapter 的 stdout 转到 stderr，最终 stdout 仍是 JSON；adapter 自身应避免输出凭证。
+- `ss sql` 直接透传 cz-cli 的输出和退出码。
+
+## 常见流程
+
+详细步骤和示例命令见 [references/workflows.md](references/workflows.md)：
+
+1. **Trace 排障**：SQL 定位失败 Trace → 用 `trace_id` + `parent_span_id` 重建因果链 → 报告 root Span、直接子 Span、最底层失败 Span 的 `span_name`。
+2. **线上评估**：`filter-options` 构造 filter → `preview` → 选评估器（或新建）→ `trigger-eval` → `eval-status --wait` → `eval-results`。
+3. **数据集回归**：`create-dataset` → `add-traces --eval-job-id` → `import-status --wait` → `preview --dataset-id` → `trigger-eval --dataset-id` → 对比前后 `eval-results`。
+4. **Agent 回放回归**：`replay-create` → `replay-export` → `replay-execute` → `replay-status --wait` → `comparison-create` → `comparison-status` / `comparison-items`。完整示例见 [replay.md](references/replay.md)。
