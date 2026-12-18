@@ -1,0 +1,26 @@
+# SingSight skill 配置，默认路径 ~/.clickzetta/singsight.toml（可用 SINGSIGHT_CONFIG 覆盖）。
+# 含 api_key 时执行 chmod 600 ~/.clickzetta/singsight.toml。
+
+# 未传 --project 且未设置 SINGSIGHT_PROJECT 时使用的项目；只有一个项目时可省略。
+default_project = "uat"
+
+[projects.uat]
+# SingSight 服务地址（不带 /open/api 后缀）
+base_url = "https://uat-api.clickzetta.com/singsight"
+# SingSight 项目的 Access 类型 API Key（Ingest Key 不能换 token）。二选一：
+api_key = "sk_xxx"
+# api_key_env = "SINGSIGHT_UAT_API_KEY"   # 从环境变量读取，避免明文写入文件
+
+# 以下用于 `ss sql`：cz-cli profile（`cz-cli profile list` 查看）和项目数据所在的 Lakehouse workspace。
+# workspace 必须是 SingSight 项目数据所在的 workspace，cz-cli profile 自带的 workspace 不一定是它。
+cz_profile = "uat_singsight_test"
+workspace = "singsight_test"
+# schema = "public"      # 可选，默认取 schema-context 返回的项目 schema
+# vcluster = "DEFAULT"   # 可选，默认用 cz-cli profile 中的 vcluster
+# cz_cli = "cz-cli"      # 可选，cz-cli 可执行文件路径
+
+# [projects.prod]
+# base_url = "https://<api-host>/singsight"
+# api_key_env = "SINGSIGHT_PROD_API_KEY"
+# cz_profile = "<cz-cli profile>"
+# workspace = "<lakehouse workspace>"

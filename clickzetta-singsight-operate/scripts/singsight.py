@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SingSight command line for agents: Open API (evaluation / dataset) + cz-cli SQL.
 
-Covers the SingSight tools of the ClickZetta MCP server without needing that server. Uses
+Mirrors the SingSight MCP tools in cz-mcp-server without the MCP server. Uses
 only the Python standard library (3.11+ for tomllib).
 """
 
@@ -101,7 +101,7 @@ def load_project(config_path: str | None, project: str | None) -> dict:
         raise SingSightError(
             f"SingSight config not found: {path}",
             code="SINGSIGHT_NOT_CONFIGURED",
-            next_action="Create it as described in references/config.md of the clickzetta-singsight-operate skill.",
+            next_action="See references/config.md and copy references/config.example.toml.",
         )
     with path.open("rb") as fh:
         try:
@@ -269,7 +269,7 @@ class SingSightClient:
         return data
 
 
-# ---------------------------------------------------------------- validation (same rules as the MCP tools)
+# ---------------------------------------------------------------- validation (ported from cz-mcp-server)
 
 def _parse_utc(value: Any, field: str) -> datetime:
     if not isinstance(value, str):
@@ -410,6 +410,7 @@ def validate_custom_evaluator(spec: Any) -> dict:
         seen.add(step)
         normalized = {"step": step, "prompt": prompt}
         if step_type == "SQL":
+            # SQL steps run their stored INSERT script; the server validates it (doc/design/EVAL_SQL_STEP.md).
             sql = item.get("sql")
             if not isinstance(sql, str) or not sql.strip():
                 raise _invalid(f"step_prompts[{index}].sql is required for a SQL step.")
@@ -785,6 +786,11 @@ def dispatch(args: argparse.Namespace) -> int:
             return 0
         return out(client.request(method, path, body=body))
 
+    import replay_ops
+    if cmd in replay_ops.COMMANDS:
+        return replay_ops.dispatch(client, args, out=out, dry_run=emit_dry_run,
+                                   invalid=_invalid, error=SingSightError)
+
     if cmd == "config":
         return out({key: settings.get(key) for key in (
             "name", "config_path", "base_url", "cz_profile", "workspace", "schema", "vcluster", "cz_cli")
@@ -1039,6 +1045,8 @@ def build_parser() -> argparse.ArgumentParser:
         p = add(name, help_text)
         p.add_argument("target_id", type=positive_int)
         confirm(p)
+    import replay_ops
+    replay_ops.register(add, paging, confirm, waiting, json_arg, positive_int, trace_ids_arg)
     return parser
 
 

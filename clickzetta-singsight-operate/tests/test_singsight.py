@@ -1,4 +1,4 @@
-"""Tests for scripts/singsight.py. Run: python3 -m unittest discover -s clickzetta-singsight-operate/scripts/tests"""
+"""Tests for scripts/singsight.py. Run: python3 -m unittest discover -s skills/singsight-operate/tests"""
 
 import contextlib
 import io
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import singsight  # noqa: E402
 
 TIME = {"time_start": "2026-11-19T00:00:00Z", "time_end": "2026-11-20T00:00:00Z"}
@@ -50,7 +50,7 @@ class FakeSingSight(BaseHTTPRequestHandler):
         if self.path in FakeSingSight.fixtures:
             return self._reply(200, {"success": True, "data": FakeSingSight.fixtures[self.path]})
         if self.path.startswith("/open/api/v1/eval/jobs/404"):
-            return self._reply(200, {"success": False, "code": "8003", "message": "eval job not found"})
+            return self._reply(200, {"success": False, "code": "8003", "message": "评估任务不存在"})
         if self.path.startswith("/open/api/v1/mcp/schema-context"):
             return self._reply(200, {"success": True, "data": {"schema": "proj_schema"}})
         if self.path.startswith("/open/api/v1/eval/jobs/7"):
@@ -168,7 +168,7 @@ class SingSightCliTest(unittest.TestCase):
         code, out, err = self.run_cli("eval-status", "404")
         self.assertEqual(code, 1)
         self.assertIsNone(out)
-        self.assertEqual(err, {"success": False, "code": "8003", "message": "eval job not found", "retryable": False})
+        self.assertEqual(err, {"success": False, "code": "8003", "message": "评估任务不存在", "retryable": False})
 
     def test_large_lists_are_truncated(self):
         _, out, _ = self.run_cli("eval-jobs")
@@ -355,6 +355,19 @@ class SingSightCliTest(unittest.TestCase):
             singsight.validate_custom_evaluator(bad)
 
     def test_custom_evaluator_sql_steps(self):
+        steps = [{"step": "rule", "type": "SQL", "prompt": "", "sql": "-- convertible: yes\nINSERT INTO x;"},
+                 {"step": "final_step", "prompt": "汇总 {{output:rule}}"}]
+        payload = singsight.validate_custom_evaluator({"name": "E", "evaluator_config": {"step_prompts": steps}})
+        self.assertEqual(payload["evaluatorConfig"]["stepPrompts"][0],
+                         {"step": "rule", "prompt": "", "type": "SQL", "sql": "-- convertible: yes\nINSERT INTO x;"})
+        self.assertEqual(payload["evaluatorConfig"]["stepPrompts"][1], {"step": "final_step", "prompt": "汇总 {{output:rule}}"})
+        for bad_step in ({"step": "r", "type": "SQL", "prompt": "x"},
+                         {"step": "r", "type": "PY", "prompt": "x"},
+                         {"step": "r", "prompt": "x", "sql": "INSERT"}):
+            with self.subTest(step=bad_step), self.assertRaises(singsight.SingSightError):
+                singsight.validate_custom_evaluator({"name": "E", "evaluator_config": {"step_prompts": [bad_step]}})
+
+    def test_sql_step_payload_and_invalid_scripts(self):
         base = {"name": "Rule", "evaluator_config": {"step_prompts": []}}
         sql = "-- convertible: yes\nINSERT INTO ai_agent_eval_detail (a) SELECT 1;"
         translated = singsight.validate_custom_evaluator({

@@ -1,11 +1,11 @@
-# Workflows
+# 常见流程
 
-`ss` = `python3 <skill_dir>/scripts/singsight.py`. All times are UTC.
+`ss` = `python3 <skill_dir>/scripts/singsight.py`。时间均为 UTC。
 
-## 1. Trace troubleshooting
+## 1. Trace 排障
 
-1. Run `ss schema-context` to confirm the schema (`public` below) and the available columns.
-2. Locate failing traces (an `event_time` range is required):
+1. `ss schema-context` 确认 schema（下例为 `public`）和可用字段。
+2. 定位失败 Trace（必须带 `event_time` 范围）：
 
    ```bash
    ss sql "SELECT trace_id, MIN(event_time) AS start_time, COUNT(*) AS spans,
@@ -16,7 +16,7 @@
            ORDER BY start_time DESC LIMIT 20"
    ```
 
-3. Fetch every span of one trace and rebuild the causal chain from `parent_span_id`:
+3. 取出单个 Trace 的全部 Span，用 `parent_span_id` 重建因果链：
 
    ```bash
    ss sql "SELECT span_id, parent_span_id, event_time, service_name, span_name, operation_name,
@@ -27,35 +27,35 @@
            ORDER BY event_time LIMIT 100"
    ```
 
-4. In the conclusion, name the `span_name` of the user-facing root span (empty `parent_span_id`), its direct children, and the deepest failing span, together with `error_type` and `status_message`. Do not report only `service_name`.
-5. For latency, use P95 (`percentile_approx(duration_ms, 0.95)`), not just the average. For user metrics (DAU, retention), query `ai_agent_user_daily`.
+4. 结论中给出 user-facing root Span（`parent_span_id` 为空）、它的直接子 Span、最底层失败 Span 的 `span_name`，以及 `error_type` / `status_message`。不要只报告 `service_name`。
+5. 延迟分析用 P95（`percentile_approx(duration_ms, 0.95)`），不要只看平均值。用户运营指标（DAU、留存）查 `ai_agent_user_daily`。
 
-## 2. Live evaluation
+## 2. 线上评估
 
-1. Write a filter file `f.json` (fields in [filter.md](filter.md)) and check value spelling with `ss filter-options --filter @f.json`.
-2. `ss preview --filter @f.json`: check `totalTraces` and `sampledTraces`. If too many traces match, narrow the time range or add `--sampling-rate 0.2` (and pass the same rate to trigger-eval).
-3. Pick an evaluator: `ss evaluators` (large; use `--full` and browse with `jq '.items[] | {id, name, evaluatorGroup, scoreType}'`).
-   Before creating one, read [evaluator-authoring.md](evaluator-authoring.md) and run its pre-create checklist. The example below is intentionally minimal; the guide covers the prompt contract, variables, multi-step design, scoring, SQL steps and failure handling.
-   To create one, write a spec file:
+1. 写 filter 文件 `f.json`（字段见 [filter.md](filter.md)），用 `ss filter-options --filter @f.json` 确认候选值拼写。
+2. `ss preview --filter @f.json`：确认 `totalTraces` / `sampledTraces`。样本太多时缩小时间范围或加 `--sampling-rate 0.2`（trigger-eval 时用同一个值）。
+3. 选评估器：`ss evaluators`（结果较大，配合 `--full` 用 `jq '.items[] | {id, name, evaluatorGroup, scoreType}'` 浏览）。
+   需要新评估器时写 spec 文件：
 
    ```json
    {
-     "name": "Answer Grounding",
+     "name": "Feishu Answer Grounding",
      "evaluator_group": "Agent Execution",
-     "description": "Whether the answer is grounded in the tool results",
+     "description": "回答是否基于飞书工具返回的内容",
      "evaluator_config": {"step_prompts": [
-       {"step": "extract", "prompt": "From the trace, extract the user request, the tool results, and the final answer.\nReturn only valid JSON: {\"request\": \"...\", \"tool_results\": \"...\", \"final_answer\": \"...\"}\n\nTrace:\n{{system:eval_text}}"},
-       {"step": "final_result", "prompt": "Decide whether the final answer is supported by the tool results.\n\nExtraction:\n{{output:extract}}\n\nReturn only valid JSON: {\"score\": 0.0, \"reason\": \"1-2 factual sentences.\"}"}
+       {"step": "extract", "prompt": "从 trace 中提取用户问题、工具返回和最终回答……"},
+       {"step": "generate_verdict", "prompt": "根据提取结果判断……只返回 JSON {\"score\": 0-1, \"reason\": \"...\"}"}
      ]},
      "score_type": "NUMERIC", "score_min": 0, "score_max": 1
    }
    ```
 
-   `{{system:eval_text}}` is the trace text and `{{output:<step>}}` is an earlier step's output. For a deterministic rule, replace the step with `{"step": "...", "type": "SQL", "prompt": "<rule description>", "sql": "<script>"}`; see [SQL steps](evaluator-authoring.md#7-sql-steps) for the script contract and restrictions. Run `ss create-evaluator --spec @e.json` for the dry run, add `--yes` after the user confirms, and keep the returned `id`.
-4. `ss trigger-eval --name "<name>" --evaluator-id <id> --filter @f.json` for the dry run (this consumes evaluation quota); add `--yes` after the user confirms and keep the returned job `id`. To set the job up now and run it later, add `--no-run`; start it with `ss rerun <job>`.
-5. `ss eval-status <job> --wait 600` returns once the status is `COMPLETE`, `ERROR`, `STOPPED`, or `ACTIVE` (never run). On timeout the result carries `wait_timed_out: true`; wait again. To cancel, `ss stop-eval <job>` (dry run, confirm, `--yes`); a running run stops after its current step.
-6. `ss eval-results <job> --page-size 20` shows scores and reasoning of the latest complete run; `--max-score 0.5` shows only low scores, and `--order-by score --order ASC` puts the lowest first. For the raw conversation, go back to workflow 1 with the `traceId`.
-7. If every result is `PARSE_ERROR`, the model returned nothing. `ss eval-run <job> <runId>` shows the `aiModel` used; ask the user to fix the project's LLM evaluation model, then rerun (workflow 3).
+   `ss create-evaluator --spec @e.json` 查看 dry run，用户确认后加 `--yes`，记下返回的 `id`。
+
+   确定性规则（只看工具名、命令文本、调用次数和先后）可以写成 SQL 步骤：`{"step": "...", "type": "SQL", "prompt": "<规则原文>", "sql": "<脚本>"}`。脚本是注释头加一条 `INSERT INTO ai_agent_eval_detail (...) ... ;`，只能读 `{{system:scope}}` 和带 `{{system:span_time_start}}` / `{{system:span_time_end}}` 边界的 `ai_agent_trace_detail`；中间步骤的 score 写 0、success 写 NULL，最后一步的 success 不能为 NULL。服务端保存时会静态校验，含 SQL 步骤的评估器只能用于 TRACE 粒度、评估线上 Trace 的任务。完整契约见仓库 `doc/design/EVAL_SQL_STEP.md`；先在评估器编辑页“校验并试跑”通过再保存。
+4. `ss trigger-eval --name "<名称>" --evaluator-id <id> --filter @f.json` 查看 dry run（会消耗评估配额），用户确认后加 `--yes`，记下返回的 job `id`。
+5. `ss eval-status <job> --wait 600`：状态到 `COMPLETE`、`ERROR` 或 `STOPPED` 后返回；超时会带 `wait_timed_out: true`，可以再次等待。
+6. `ss eval-results <job> --page-size 20`：查看分数和理由；只看低分用 `--max-score 0.5`。需要原始对话时按 `traceId` 回到流程 1 查 Span。
 
 ## 3. Rerun and compare runs
 
@@ -81,25 +81,25 @@ A job keeps every run. Rerun it to measure judge noise, or after changing the ev
 
    A page holds at most 100 items; use `--page` for more. Join on `traceId`, not row position: the two runs cover the same traces only when the filter, data window, and sampling rate are unchanged. Runs marked `legacy: true` predate run tracking and may mix several executions.
 
-## 4. Dataset regression
+## 4. 数据集回归
 
-A dataset is a static snapshot of traces, useful for comparing evaluators or agent versions on fixed samples.
+这里评估已有 Trace 的静态快照，适合调试评估器。要执行新版 Agent 并比较新旧输出，使用[本地回放与轮次比较](replay.md)。
 
-1. `ss datasets` lists existing datasets. Create one with `ss create-dataset --name "<name>" [--tag <tag>]` (dry run, confirm, `--yes`). `datasetTag` cannot change after creation.
-2. Add traces, preferably from an evaluation job:
+1. `ss datasets` 查看已有数据集；新建用 `ss create-dataset --name "<名称>" [--tag <tag>]`（dry run → 确认 → `--yes`）。`datasetTag` 创建后不可修改。
+2. 加入 Trace，优先按评估任务：
 
    ```bash
-   # low-score samples from a live evaluation (latest complete run; --run-id <run> for another)
+   # 某次线上评估中的低分样本
    ss add-traces <dataset_id> --eval-job-id <job> --max-score 0.5
-   # every trace matched by that job's filter
+   # 该评估任务 filter 命中的全部 Trace
    ss add-traces <dataset_id> --eval-job-id <job> --job-scope FILTER
-   # a few hand-picked traces (at most 100)
+   # 少量手工挑选（最多 100 条）
    ss add-traces <dataset_id> --trace-ids <id1>,<id2> --time-start 2026-11-19T00:00:00Z --time-end 2026-11-20T00:00:00Z
    ```
 
-   Check each dry run and add `--yes` after confirmation. The source job must evaluate live traces, not a dataset. Traces already in the dataset are skipped, so retries are safe.
-3. `ss import-status <import_id> --wait 300` until `SUCCEEDED` (see `addedTraces` / `addedSpans`) or `FAILED`.
-4. Inspect the dataset (partitioned by `dataset_tag`; no time range needed):
+   每条都先看 dry run，确认后加 `--yes`。来源评估任务必须是线上 Trace 评估，不能是数据集评估。已在数据集中的 Trace 会自动跳过，重试安全。
+3. `ss import-status <import_id> --wait 300`：等到 `SUCCEEDED`（看 `addedTraces` / `addedSpans`）或 `FAILED`。
+4. 查看数据集内容（分区键 `dataset_tag`，不需要时间范围）：
 
    ```bash
    ss sql "SELECT trace_id, MIN(event_time) AS start_time, COUNT(*) AS spans
@@ -107,8 +107,10 @@ A dataset is a static snapshot of traces, useful for comparing evaluators or age
            GROUP BY trace_id ORDER BY start_time LIMIT 100"
    ```
 
-5. `ss preview --dataset-id <id>`, then `ss trigger-eval --name "<name>" --evaluator-id <id> --dataset-id <id>` (dry run, confirm, `--yes`).
-6. After changing the evaluator, `ss rerun <job>` on the same job and compare its runs (workflow 3). The traces are a fixed snapshot, so score changes come from the evaluator, not from new data. To compare two different evaluators, trigger one job per evaluator and compare `eval-results` across jobs by `traceId`.
+5. `ss preview --dataset-id <id>`，再 `ss trigger-eval --name "<名称>" --evaluator-id <id> --dataset-id <id>`（dry run → 确认 → `--yes`）。
+6. 用 `ss eval-results` 对比同一数据集上不同评估任务的分数，按 `traceId` 逐条比较变化。
+
+7. After changing the evaluator, `ss rerun <job>` on the same job and compare its runs (workflow 3). The traces are a fixed snapshot, so score changes come from the evaluator, not from new data. To compare two different evaluators, trigger one job per evaluator and compare `eval-results` across jobs by `traceId`.
 
 ## 5. Scheduled evaluation
 
