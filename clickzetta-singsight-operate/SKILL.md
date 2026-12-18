@@ -1,6 +1,6 @@
 ---
 name: clickzetta-singsight-operate
-description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、管理评估器和数据集，通过 Open API 下载冻结样本到本地执行 Agent、回报执行结果、比较原始 Trace 或历史回放轮次。用户需要 SingSight 排障、评估、数据集回放或版本回归验证时使用。"
+description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、编写 SQL 评估步骤、管理评估器和数据集、调度评估任务、重跑和比较历史运行，通过 Open API 下载冻结样本到本地执行 Agent、回报执行结果、比较原始 Trace 或历史回放轮次。用户需要 SingSight 排障、评估、数据集回放或版本回归验证时使用。"
 ---
 
 # SingSight
@@ -27,15 +27,23 @@ description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、管理
 | `ss preview (--filter F \| --dataset-id N)` | 按评估语义预览命中数量和样本 | `singsight_preview_eval_scope` |
 | `ss evaluators [--page --page-size]` | 可用评估器 | `singsight_list_evaluators` |
 | `ss create-evaluator --spec S [--yes]` | 创建自定义多步骤评估器（写） | `singsight_create_custom_evaluator` |
-| `ss trigger-eval --name --evaluator-id (--filter F \| --dataset-id N) [--yes]` | 创建并启动评估，消耗配额（写） | `singsight_trigger_eval` |
+| `ss trigger-eval --name --evaluator-id (--filter F \| --dataset-id N) [--no-run] [--yes]` | 可用 `--no-run` 仅创建，否则创建并启动评估，消耗配额（写） | `singsight_trigger_eval` |
+| `ss trigger-eval --name --evaluator-id --schedule S [--filter F \| --dataset-id N] [--run-now] [--yes]` | 创建定时任务，可用 `--run-now` 额外执行一次 | 无 |
+| `ss schedule-preview --schedule S [--count N]` | 预览触发时间和数据窗口 | 无 |
+| `ss update-schedule JOB --schedule S [--yes]` | 更新调度 | 无 |
+| `ss pause-schedule JOB [--yes]` / `ss resume-schedule JOB [--yes]` | 暂停或恢复调度 | 无 |
+| `ss rerun JOB [--source-run-id R] [--yes]` | 重跑，可复用历史窗口 | 无 |
+| `ss stop-eval JOB [--yes]` | 停止排队或执行中的运行 | 无 |
+| `ss eval-runs JOB [--page --page-size]` | 查看运行历史和评分摘要 | 无 |
+| `ss eval-run JOB RUN` | 查看指定运行和评估器快照 | 无 |
 | `ss eval-status JOB [--wait SEC]` | 评估状态、当前步骤、错误 | `singsight_get_eval_status` |
 | `ss eval-jobs [--page --page-size]` | 评估任务列表 | `singsight_list_eval_jobs` |
-| `ss eval-results JOB [--min-score --max-score --service-name --page --page-size]` | 逐条评估结果（分数、理由） | 无（MCP 未提供） |
+| `ss eval-results JOB [--run-id R --order-by F --order ASC\|DESC --min-score --max-score --service-name --page --page-size]` | 逐条评估结果（分数、理由） | 无（MCP 未提供） |
 | `ss datasets` | 评估数据集列表（含 datasetTag） | `singsight_list_datasets` |
 | `ss create-dataset --name [--tag --description] [--yes]` | 创建空数据集（写） | `singsight_create_dataset` |
-| `ss add-traces DS (--eval-job-id J [--job-scope --min-score --max-score] \| --trace-ids IDS) [--yes]` | 异步导入 Trace（写，可重试） | `singsight_add_traces_to_dataset` |
+| `ss add-traces DS (--eval-job-id J [--job-scope --run-id --min-score --max-score] \| --trace-ids IDS) [--yes]` | 异步导入 Trace（写，可重试） | `singsight_add_traces_to_dataset` |
 | `ss import-status IMPORT [--wait SEC]` | 导入状态 | `singsight_get_dataset_import_status` |
-| `ss delete-eval-job JOB [--yes]` | 删除已结束的评估任务（写，不可恢复） | 无 |
+| `ss delete-eval-job JOB [--yes]` | 删除没有活跃运行的评估任务及其历史（写，不可恢复） | 无 |
 | `ss delete-dataset DS [--yes]` | 删除数据集及其 Trace 快照（写，不可恢复） | 无 |
 | `ss delete-evaluator ID [--yes]` | 删除自定义评估器（写，不可恢复） | 无 |
 
@@ -66,8 +74,11 @@ description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、管理
 ## 必须遵守
 
 - **SQL**：只查 `schema-context` 返回的 schema 下的表；`ai_agent_trace_detail` 必须带 `event_time` 范围，`ai_agent_eval_dataset_detail` 必须带 `dataset_tag = '<datasetTag>'`；明细查询加 `LIMIT`，不超过 100。不要用 `--write`，本 skill 只读。
-- **写操作**（`create-evaluator`、`trigger-eval`、`create-dataset`、`add-traces` 和三个 `delete-*`）：先不带 `--yes` 运行，得到 `dry_run` 请求体；把关键参数（名称、评估器、数据源、样本量）给用户确认后，再用完全相同的参数加 `--yes` 执行。
+- **写操作**（`create-evaluator`、`trigger-eval`、`rerun`、`stop-eval`、`update-schedule`、`pause-schedule`、`resume-schedule`、`create-dataset`、`add-traces` 和三个 `delete-*`）：先不带 `--yes` 运行，得到 `dry_run` 请求体；把关键参数（名称、评估器、数据源、样本量）给用户确认后，再用完全相同的参数加 `--yes` 执行。
 - **删除**只在用户明确要求删除某个对象时执行。dry run 返回 `target`（名称、状态、Trace 数等）和 `irreversible: true`，逐个向用户确认目标后再加 `--yes`。依赖顺序是评估任务 → 数据集 → 评估器：仍被评估任务引用的数据集或评估器会被拒绝（`TARGET_IN_USE`，返回引用它的 job id）；内置评估器不能删除；未结束的评估任务和有导入进行中的数据集也会被拒绝（`TARGET_BUSY`）。删除评估任务只删除任务记录，Lakehouse 中已写入的评估结果明细不会清理。
+- 创建评估器前按 [编写指南](references/evaluator-authoring.md) 核对变量、输出格式、分数范围和步骤。SQL 步骤仅适用于自定义评估器和 TRACE 粒度的线上 Trace 任务。
+- 定时任务按 [调度指南](references/schedule.md) 先执行 `schedule-preview`，说明频率、窗口及每次消耗的配额。调度过滤器不含时间，预览样本时补上最近完整窗口。修改或恢复调度会变更负责人。定时任务导入样本使用 `RESULTS` 和 `--run-id`。
+- `eval-results` 及 `add-traces --job-scope RESULTS` 默认取最近一次 COMPLETE 运行。重跑使用当前评估器配置，对比前检查 `promptHash`。删除任务会同时删除运行历史。
 - **触发评估前**用同一个 filter 或 dataset_id 运行 `ss preview`，把命中数量告诉用户。
 - **不要自己拼评估 SQL**；评估只通过 `trigger-eval`。
 - **向数据集加 Trace** 优先用 `--eval-job-id`（如只收低分样本 `--max-score 0.5`）；`--trace-ids` 最多 100 条，只用于少量手工挑选的 Trace，不要把 SQL 查出的大批 trace_id 逐个传入。
@@ -89,3 +100,22 @@ description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、管理
 2. **线上评估**：`filter-options` 构造 filter → `preview` → 选评估器（或新建）→ `trigger-eval` → `eval-status --wait` → `eval-results`。
 3. **数据集回归**：`create-dataset` → `add-traces --eval-job-id` → `import-status --wait` → `preview --dataset-id` → `trigger-eval --dataset-id` → 对比前后 `eval-results`。
 4. **Agent 回放回归**：`replay-create` → `replay-export` → `replay-execute` → `replay-status --wait` → `comparison-create` → `comparison-status` / `comparison-items`。完整示例见 [replay.md](references/replay.md)。
+
+## FAQ
+
+| Issue | Cause | Solution |
+|---|---|---|
+| `SINGSIGHT_NOT_CONFIGURED` | No config file, unknown project, or missing key | Create `~/.clickzetta/singsight.toml`; pass `--project` |
+| `UPSTREAM_AUTH_ERROR` / HTTP 401 | Ingest key used, or key revoked | Use an Access key from the project's API Keys settings |
+| `ss sql` reads the wrong data | cz-cli profile points at another workspace | Set `workspace` in the project config; it overrides the profile |
+| `WRITE_NOT_ALLOWED` from cz-cli | SQL is not read-only | This skill does not write to Lakehouse; use Open API commands |
+| add-traces rejected: job is based on a dataset | Source eval job evaluated a dataset | Use a live-trace eval job, or evaluate that dataset directly |
+| `TARGET_IN_USE` on delete | Eval jobs still reference the dataset or evaluator | Delete those jobs first |
+| `NOT_SCHEDULED` | The job is manual | Use `rerun`, or create a scheduled job with `trigger-eval --schedule` |
+| `TARGET_NOT_ACTIVE` / `TARGET_NOT_PAUSED` | Pausing a schedule that is not active, or resuming one that is not paused | Check `scheduleStatus` with `eval-status` |
+| Scheduled runs are all `SKIPPED` | Each run takes longer than the interval between fires | Lower the frequency with `update-schedule`, or recreate the job with a lower `--sampling-rate` |
+| `TARGET_BUSY` on rerun | The job already has a queued or running run | `eval-status --wait`, or `stop-eval`, then rerun |
+| Every result of a run is `PARSE_ERROR` | The model returned nothing (often a wrong or unavailable LLM evaluation model) | Check `aiModel` in `eval-run`, fix the project's LLM evaluation model, then rerun; see [failure handling](references/evaluator-authoring.md#8-failure-handling) |
+| Scores are unstable or the judge misses evidence | Vague rule, no anchors, or extraction mixed with judgment | Add an explicit output contract, rubric anchors and evidence requirement; see [the prompt contract](references/evaluator-authoring.md#3-step-prompt-contract) |
+| A variable is missing or unavailable | Wrong variable for the step kind or job type | Check [the variable tables](references/evaluator-authoring.md#4-variables); replay variables are dataset-replay only |
+| SQL step rejected on save or job create | Script contract violation, or a non-TRACE/non-live/built-in target | See [SQL steps](references/evaluator-authoring.md#7-sql-steps); use a custom evaluator and a TRACE live-trace job |

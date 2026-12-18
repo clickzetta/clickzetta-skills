@@ -57,7 +57,31 @@
 5. `ss eval-status <job> --wait 600`：状态到 `COMPLETE`、`ERROR` 或 `STOPPED` 后返回；超时会带 `wait_timed_out: true`，可以再次等待。
 6. `ss eval-results <job> --page-size 20`：查看分数和理由；只看低分用 `--max-score 0.5`。需要原始对话时按 `traceId` 回到流程 1 查 Span。
 
-## 3. 数据集回归
+## 3. Rerun and compare runs
+
+A job keeps every run. Rerun it to measure judge noise, or after changing the evaluator's prompts.
+
+1. `ss rerun <job>` for the dry run: `target` shows the job and its status. It consumes evaluation quota; add `--yes` after the user confirms. `TARGET_BUSY` means a run is still queued or running.
+   - The new run evaluates the job's filter with the evaluator's **current** config.
+   - `--source-run-id <run>` reuses that run's data window instead.
+2. `ss eval-status <job> --wait 600`.
+3. `ss eval-runs <job>` lists runs newest first, each with `runNo`, `status`, `triggerSource`, `unitCount`, `errorCount`, `avgScore`, `passRate`, and `promptHash`. Runs with different `promptHash` used different evaluator configs; `ss eval-run <job> <runId>` shows the exact steps and prompts.
+4. Compare two runs trace by trace:
+
+   ```bash
+   # --full writes each result to a file and prints its path as output_file
+   ss eval-results <job> --run-id <run_a> --order-by traceId --order ASC --page-size 100 --full
+   ss eval-results <job> --run-id <run_b> --order-by traceId --order ASC --page-size 100 --full
+   jq -n --slurpfile a <file_a> --slurpfile b <file_b> '
+     ($a[0].items | map({(.traceId): .score}) | add) as $x
+     | ($b[0].items | map({(.traceId): .score}) | add) as $y
+     | [($x + $y) | keys[] | {traceId: ., a: $x[.], b: $y[.]}]
+     | map(select(.a != .b))'
+   ```
+
+   A page holds at most 100 items; use `--page` for more. Join on `traceId`, not row position: the two runs cover the same traces only when the filter, data window, and sampling rate are unchanged. Runs marked `legacy: true` predate run tracking and may mix several executions.
+
+## 4. 数据集回归
 
 这里评估已有 Trace 的静态快照，适合调试评估器。要执行新版 Agent 并比较新旧输出，使用[本地回放与轮次比较](replay.md)。
 
@@ -85,3 +109,30 @@
 
 5. `ss preview --dataset-id <id>`，再 `ss trigger-eval --name "<名称>" --evaluator-id <id> --dataset-id <id>`（dry run → 确认 → `--yes`）。
 6. 用 `ss eval-results` 对比同一数据集上不同评估任务的分数，按 `traceId` 逐条比较变化。
+
+7. After changing the evaluator, `ss rerun <job>` on the same job and compare its runs (workflow 3). The traces are a fixed snapshot, so score changes come from the evaluator, not from new data. To compare two different evaluators, trigger one job per evaluator and compare `eval-results` across jobs by `traceId`.
+
+## 5. Scheduled evaluation
+
+A scheduled job evaluates a new data window on every fire, for example yesterday's traces each night. Schedule fields are in [schedule.md](schedule.md).
+
+1. Build the filter as in workflow 2, without `time_start` / `time_end`.
+2. `ss schedule-preview --schedule @schedule.json` and show the user the next fires and the window each evaluates (always the previous full period). Say how often it fires: every fire consumes evaluation quota.
+3. Preview one window of data: `ss preview --filter` with the filter plus `time_start` / `time_end` taken from `recentFire.windowStart` / `windowEnd`.
+4. `ss trigger-eval --name <name> --evaluator-id <id> --schedule @schedule.json --filter @filter.json` for the dry run; `--yes` after the user confirms. The job waits for its first fire (`nextFireAt`); add `--run-now` to also run it once now on the latest window that has ended.
+5. Follow it with `ss eval-runs <job>`: scheduled runs have `triggerSource: SCHEDULE`, `scheduledFireAt`, and their window. Compare runs as in workflow 3; check `promptHash` before reading a score change as an agent change.
+6. Maintain it:
+   - `ss pause-schedule <job>` / `ss resume-schedule <job>`. On resume, fires missed while paused are caught up (at most 24 besides the latest).
+   - `ss update-schedule <job> --schedule @schedule.json` replaces the schedule; fires restart from now.
+   - `ss rerun <job> --source-run-id <run>` re-evaluates one fire's window, for example a `SKIPPED` or `ERROR` run.
+   - Resuming or editing makes you the schedule owner: later fires run with your permission. If `scheduleMessage` says the owner lost permission, someone with execution permission resumes it.
+
+## 6. Cleanup
+
+Delete test objects in dependency order, each with a dry run and user confirmation first. Deleting a job also deletes its run history; result rows already in Lakehouse stay.
+
+```bash
+ss delete-eval-job <job>
+ss delete-dataset <dataset_id>
+ss delete-evaluator <evaluator_id>
+```
