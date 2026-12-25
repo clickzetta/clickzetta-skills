@@ -233,14 +233,22 @@
     },
     {
       "name": "clickzetta-singsight-operate",
-      "description": "Operate a SingSight AI Agent observability project from the command line: query Trace/Span detail through cz-cli for troubleshooting and latency analysis, and use the SingSight Open API to preview evaluation scope, manage evaluators, run evaluations, read results, maintain evaluation datasets, and run regression evaluations.",
+      "description": "Query SingSight traces, run evaluations, curate TRACE/GOLDEN/LEGACY datasets, and execute frozen dataset replays and regression comparisons through cz-cli and the SingSight Open API.",
       "files": [
         "SKILL.md",
+        "references/config.example.toml",
         "references/config.md",
+        "references/datasets.md",
+        "references/evaluator-authoring.md",
         "references/filter.md",
+        "references/replay.md",
+        "references/schedule.md",
         "references/workflows.md",
+        "scripts/replay_ops.py",
         "scripts/singsight.py",
-        "scripts/tests/test_singsight.py"
+        "tests/test_curation.py",
+        "tests/test_replay.py",
+        "tests/test_singsight.py"
       ]
     },
     {

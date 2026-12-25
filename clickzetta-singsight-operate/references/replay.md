@@ -12,7 +12,7 @@ ss replay-create --dataset-id 42 --agent-version v2 --idempotency-key regression
 
 `--item-ids sample_a,sample_b` 只选指定样本；省略表示全部。页面创建的轮次也可直接使用。返回的 `id` 是 `replay_...`。下一轮加 `--source-run-id <第一轮ID>` 复用原冻结样本，避免数据集编辑导致输入/金标发生变化。幂等键由调用方保存，同一请求重用同一键；改变参数应换键。
 
-新增金标：`ss save-dataset-item 42 --spec @sample.json`，spec 示例：
+新增人工金标仅适用于 GOLDEN/LEGACY；TRACE 使用真实导入后按原 ID 标注，完整流程见 [数据集维护](datasets.md)。新增金标：`ss save-dataset-item 42 --spec @sample.json`，spec 示例：
 
 ```json
 {"input":{"question":"怎样开电子发票？"},"expectedOutput":"在订单详情申请开票并填写抬头。"}

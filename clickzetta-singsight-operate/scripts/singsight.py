@@ -208,6 +208,9 @@ class SingSightClient:
 
     @staticmethod
     def _decode(status: int, payload: Any) -> Any:
+        if isinstance(payload, dict) and str(payload.get("code") or payload.get("errorCode")) == "8106":
+            raise SingSightError(payload.get("message") or "Dataset type does not allow this operation.", code="8106",
+                                 next_action="Import real Traces into TRACE/LEGACY, annotate them, then collect-dataset-items into GOLDEN. Create manual cases in GOLDEN/LEGACY; edit existing cases with --item-id and revision. Do not switch targets automatically.")
         if status >= 400:
             message = payload.get("message") if isinstance(payload, dict) else None
             code = (payload.get("code") or payload.get("errorCode")) if isinstance(payload, dict) else None
@@ -894,7 +897,10 @@ def dispatch(args: argparse.Namespace) -> int:
     if cmd == "datasets":
         return out(client.request("GET", "/open/api/v1/eval/datasets"))
     if cmd == "create-dataset":
-        return write("POST", "/open/api/v1/eval/datasets", validate_dataset(args.name, args.tag, args.description))
+        body = validate_dataset(args.name, args.tag, args.description)
+        if args.kind is not None:
+            body["kind"] = args.kind
+        return write("POST", "/open/api/v1/eval/datasets", body)
     if cmd == "add-traces":
         return write("POST", f"/open/api/v1/eval/datasets/{args.dataset_id}/traces", validate_add_traces(args))
     if cmd in {"delete-eval-job", "delete-dataset", "delete-evaluator"}:
@@ -1023,6 +1029,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", required=True)
     p.add_argument("--tag", help="Lakehouse partition tag; immutable, auto-generated when omitted")
     p.add_argument("--description")
+    p.add_argument("--kind", choices=("LEGACY", "TRACE", "GOLDEN"), help="dataset purpose; omitted preserves the legacy API default")
     confirm(p)
     p = add("add-traces", "asynchronously import traces into a dataset (write, idempotent)")
     p.add_argument("dataset_id", type=positive_int)

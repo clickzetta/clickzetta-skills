@@ -11,7 +11,8 @@
    ss sql "SELECT trace_id, MIN(event_time) AS start_time, COUNT(*) AS spans,
              SUM(CASE WHEN is_error THEN 1 ELSE 0 END) AS error_spans
            FROM public.ai_agent_trace_detail
-           WHERE event_time >= TIMESTAMP '2026-11-19 00:00:00' AND event_time < TIMESTAMP '2026-11-20 00:00:00'
+           WHERE event_time >= CAST('2026-11-19T00:00:00Z' AS TIMESTAMP_LTZ)
+             AND event_time < CAST('2026-11-20T00:00:00Z' AS TIMESTAMP_LTZ)
            GROUP BY trace_id HAVING SUM(CASE WHEN is_error THEN 1 ELSE 0 END) > 0
            ORDER BY start_time DESC LIMIT 20"
    ```
@@ -22,13 +23,16 @@
    ss sql "SELECT span_id, parent_span_id, event_time, service_name, span_name, operation_name,
              event_type, status_code, error_type, status_message, duration_ms
            FROM public.ai_agent_trace_detail
-           WHERE event_time >= TIMESTAMP '2026-11-19 00:00:00' AND event_time < TIMESTAMP '2026-11-20 00:00:00'
+           WHERE event_time >= CAST('2026-11-19T00:00:00Z' AS TIMESTAMP_LTZ)
+             AND event_time < CAST('2026-11-20T00:00:00Z' AS TIMESTAMP_LTZ)
              AND trace_id = '<trace_id>'
            ORDER BY event_time LIMIT 100"
    ```
 
 4. 结论中给出 user-facing root Span（`parent_span_id` 为空）、它的直接子 Span、最底层失败 Span 的 `span_name`，以及 `error_type` / `status_message`。不要只报告 `service_name`。
 5. 延迟分析用 P95（`percentile_approx(duration_ms, 0.95)`），不要只看平均值。用户运营指标（DAU、留存）查 `ai_agent_user_daily`。
+
+`event_time` 是 `TIMESTAMP_LTZ`。保留上述显式 `Z` 和类型转换，不要替换为无时区的 `TIMESTAMP '...'`；后者受会话时区影响，可能漏掉实际存在的 Trace。显示为本地时间不改变其代表的 UTC 时刻。
 
 ## 2. 线上评估
 
@@ -55,7 +59,7 @@
    确定性规则（只看工具名、命令文本、调用次数和先后）可以写成 SQL 步骤：`{"step": "...", "type": "SQL", "prompt": "<规则原文>", "sql": "<脚本>"}`。脚本是注释头加一条 `INSERT INTO ai_agent_eval_detail (...) ... ;`，只能读 `{{system:scope}}` 和带 `{{system:span_time_start}}` / `{{system:span_time_end}}` 边界的 `ai_agent_trace_detail`；中间步骤的 score 写 0、success 写 NULL，最后一步的 success 不能为 NULL。服务端保存时会静态校验，含 SQL 步骤的评估器只能用于 TRACE 粒度、评估线上 Trace 的任务。完整契约见仓库 `doc/design/EVAL_SQL_STEP.md`；先在评估器编辑页“校验并试跑”通过再保存。
 4. `ss trigger-eval --name "<名称>" --evaluator-id <id> --filter @f.json` 查看 dry run（会消耗评估配额），用户确认后加 `--yes`，记下返回的 job `id`。
 5. `ss eval-status <job> --wait 600`：状态到 `COMPLETE`、`ERROR` 或 `STOPPED` 后返回；超时会带 `wait_timed_out: true`，可以再次等待。
-6. `ss eval-results <job> --page-size 20`：查看分数和理由；只看低分用 `--max-score 0.5`。需要原始对话时按 `traceId` 回到流程 1 查 Span。
+6. `ss eval-runs <job>` 核对本轮 `unitCount`、`errorCount` 和 `promptHash`，再用 `ss eval-results <job> --run-id <run> --page-size 20` 查看分数和理由。`COMPLETE` 但 `unitCount=0` 是空运行，不是评分通过；有结果也要用预期正反例检查分数，不能只检查 HTTP 成功。只看低分用 `--max-score 0.5`。需要原始对话时按 `traceId` 回到流程 1 查 Span。
 
 ## 3. Rerun and compare runs
 
@@ -83,7 +87,7 @@ A job keeps every run. Rerun it to measure judge noise, or after changing the ev
 
 ## 4. 数据集回归
 
-这里评估已有 Trace 的静态快照，适合调试评估器。要执行新版 Agent 并比较新旧输出，使用[本地回放与轮次比较](replay.md)。
+这里评估已有 Trace 的静态快照，适合调试评估器；不是对结构化人工样本直接执行 Agent。没有 Trace 快照的人工 Golden Set 预览会是 0，即使 API 创建出 COMPLETE 的任务也没有评分结果。人工金标或新版 Agent 的验证使用[本地回放与轮次比较](replay.md)。
 
 1. `ss datasets` 查看已有数据集；新建用 `ss create-dataset --name "<名称>" [--tag <tag>]`（dry run → 确认 → `--yes`）。`datasetTag` 创建后不可修改。
 2. 加入 Trace，优先按评估任务：
@@ -107,7 +111,7 @@ A job keeps every run. Rerun it to measure judge noise, or after changing the ev
            GROUP BY trace_id ORDER BY start_time LIMIT 100"
    ```
 
-5. `ss preview --dataset-id <id>`，再 `ss trigger-eval --name "<名称>" --evaluator-id <id> --dataset-id <id>`（dry run → 确认 → `--yes`）。
+5. `ss preview --dataset-id <id>`，仅在 `sampledTraces > 0` 时继续 `ss trigger-eval --name "<名称>" --evaluator-id <id> --dataset-id <id>`（dry run → 确认 → `--yes`）。运行后核对本轮样本数和逐条分数。
 6. 用 `ss eval-results` 对比同一数据集上不同评估任务的分数，按 `traceId` 逐条比较变化。
 
 7. After changing the evaluator, `ss rerun <job>` on the same job and compare its runs (workflow 3). The traces are a fixed snapshot, so score changes come from the evaluator, not from new data. To compare two different evaluators, trigger one job per evaluator and compare `eval-results` across jobs by `traceId`.
@@ -136,3 +140,5 @@ ss delete-eval-job <job>
 ss delete-dataset <dataset_id>
 ss delete-evaluator <evaluator_id>
 ```
+
+数据集候选→标注→Golden 的类型边界、命令和存量整理见 [datasets.md](datasets.md)；旧 create-dataset 省略 --kind 保持 LEGACY。
