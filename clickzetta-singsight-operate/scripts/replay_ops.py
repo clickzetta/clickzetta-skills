@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 PREFIX = "/open/api/v1/eval"
 COMMANDS = {
+    "dataset-defaults", "dataset-stats", "dataset-item-status", "collect-dataset-items", "dataset-trace-spans",
     "dataset-items", "save-dataset-item", "replay-create", "replay-runs", "replay-status",
     "replay-items", "replay-export", "replay-execute", "replay-attempts",
     "replay-attempt-create", "replay-attempt-finish", "replay-complete", "replay-reconcile",
@@ -27,9 +28,21 @@ VERDICTS = ("IMPROVED", "UNCHANGED", "REGRESSED", "UNPAIRED", "CONTENT_CHANGED",
 
 
 def register(add, paging, confirm, waiting, json_arg, positive_int, ids_arg):
+    p = add("dataset-defaults", "initialize project default Golden/Trace collections (write)"); confirm(p)
+    p = add("dataset-stats", "current sample counts by annotation status"); p.add_argument("dataset_id", type=positive_int)
+    p = add("dataset-trace-spans", "read original trace evidence for annotation")
+    p.add_argument("dataset_id", type=positive_int); p.add_argument("trace_id")
+    p = add("dataset-item-status", "confirm annotations, archive or restore selected samples (write)")
+    p.add_argument("dataset_id", type=positive_int); p.add_argument("--items", type=json_arg, required=True, help="JSON array of {id, revision}, 1..100")
+    p.add_argument("--status", choices=("DRAFT", "CONFIRMED", "ARCHIVED"), required=True); confirm(p)
+    p = add("collect-dataset-items", "collect annotated samples into another Golden Set (write)")
+    p.add_argument("dataset_id", type=positive_int); p.add_argument("--target-dataset-id", type=positive_int, required=True)
+    p.add_argument("--items", type=json_arg, required=True, help="JSON array of {id, revision}, 1..100"); confirm(p)
     p = add("dataset-items", "list structured samples (including gold) without changing legacy trace APIs")
     p.add_argument("dataset_id", type=positive_int); paging(p, 100)
-    p = add("save-dataset-item", "create a golden sample or edit one with its revision (write)")
+    p.add_argument("--query"); p.add_argument("--status", choices=("LEGACY", "DRAFT", "CONFIRMED", "ARCHIVED"))
+    p.add_argument("--source", choices=("TRACE", "MANUAL"))
+    p = add("save-dataset-item", "create a GOLDEN/LEGACY manual case or edit any existing sample with its revision (write)")
     p.add_argument("dataset_id", type=positive_int); p.add_argument("--item-id")
     p.add_argument("--spec", type=json_arg, required=True); confirm(p)
     p = add("replay-create", "freeze selected samples for an Agent version (write)")
@@ -108,6 +121,10 @@ def dispatch(client, args, *, out, dry_run, invalid, error):
         try:
             return client.request(method, PREFIX + path, **kwargs)
         except error as exc:
+            if str(exc.code) == "8106":
+                exc.retryable = False
+                exc.next_action = "Use TRACE/LEGACY for real Trace imports and GOLDEN/LEGACY for new manual cases; edit existing samples with --item-id and revision, then collect-dataset-items to promote. Do not change the target automatically."
+                raise
             if method != "GET":
                 exc.retryable = False
                 exc.next_action = "Inspect the run/attempt or comparison before any retry; the request may have been accepted."
@@ -146,13 +163,38 @@ def dispatch(client, args, *, out, dry_run, invalid, error):
             time.sleep(min(args.interval, max(0, deadline - time.monotonic())))
 
     try:
+        if cmd == "dataset-defaults":
+            return write("POST", "/datasets/defaults")
+        if cmd == "dataset-stats":
+            return out(request("GET", f"/datasets/{args.dataset_id}/items/stats"))
+        if cmd == "dataset-trace-spans":
+            if not re.fullmatch(r"[0-9a-fA-F]{16,64}", args.trace_id): raise invalid("Expected a real 16..64 digit Trace ID.")
+            return out(request("GET", f"/datasets/{args.dataset_id}/traces/{_part(args.trace_id)}/spans"))
+        if cmd in ("dataset-item-status", "collect-dataset-items"):
+            refs = args.items
+            if not isinstance(refs, list) or not 1 <= len(refs) <= 100:
+                raise invalid("--items must be a JSON array of 1..100 {id, revision} references.")
+            for ref in refs:
+                if (not isinstance(ref, dict) or set(ref) != {"id", "revision"} or not isinstance(ref["id"], str)
+                        or not ref["id"].strip() or type(ref["revision"]) is not int or ref["revision"] < 1):
+                    raise invalid("Each selected sample needs a nonempty id and current positive revision.")
+            if len({ref["id"] for ref in refs}) != len(refs): raise invalid("Selected sample IDs must be unique.")
+            if cmd == "dataset-item-status":
+                return write("POST", f"/datasets/{args.dataset_id}/items/status", {"items": refs, "status": args.status})
+            if args.target_dataset_id == args.dataset_id: raise invalid("Choose another Golden Set as target.")
+            return write("POST", f"/datasets/{args.dataset_id}/items/collect", {"items": refs, "targetDatasetId": args.target_dataset_id})
         if cmd == "dataset-items":
-            return out(request("GET", f"/datasets/{args.dataset_id}/items", params={"page": args.page, "pageSize": args.page_size}))
+            return out(request("GET", f"/datasets/{args.dataset_id}/items", params={"page": args.page, "pageSize": args.page_size,
+                       "query": args.query, "status": args.status, "source": args.source}))
         if cmd == "save-dataset-item":
             spec = args.spec
-            allowed = {"input", "expectedOutput", "metadata", "revision"}
+            allowed = {"input", "expectedOutput", "metadata", "revision", "status"}
             if not isinstance(spec, dict) or set(spec) - allowed or spec.get("input") is None:
-                raise invalid("Sample spec needs input; optional fields: expectedOutput, metadata, revision.")
+                raise invalid("Sample spec needs input; optional fields: expectedOutput, metadata, revision, status. New manual cases belong in GOLDEN/LEGACY; TRACE only accepts imports.")
+            if "status" in spec and spec["status"] not in ("LEGACY", "DRAFT", "CONFIRMED", "ARCHIVED"):
+                raise invalid("Unknown sample status.")
+            if spec.get("status") == "CONFIRMED" and (spec.get("expectedOutput") is None or isinstance(spec["expectedOutput"], str) and not spec["expectedOutput"].strip()):
+                raise invalid("CONFIRMED samples require an expected answer or evaluation criteria.")
             if args.item_id and (type(spec.get("revision")) is not int or spec["revision"] < 1):
                 raise invalid("Editing a sample requires its current positive revision.")
             suffix = "/" + _part(args.item_id) if args.item_id else ""

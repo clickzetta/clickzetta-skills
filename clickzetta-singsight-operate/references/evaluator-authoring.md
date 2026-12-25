@@ -75,6 +75,7 @@ Return only valid JSON:
 - Do not use markdown fences in the prompt unless the step expects them in the rendered input.
 - Keep prompts concise; split a long rule into steps instead of exceeding the deployment's prompt limit.
 - Do not hard-code a trace id, job id, timestamp or filter; use variables so the evaluator works for any run.
+- Delimit substituted evidence separately from instructions, for example `<observed_output>{{system:final_output}}</observed_output>`, and state that it is actual observed output. Verify at least one known pass and fail: a valid JSON response or a completed job does not prove the judge applied the rule correctly. Refine only the test evaluator when a prompt is ambiguous; compare runs using their frozen `promptHash`.
 
 ## 4. Variables
 

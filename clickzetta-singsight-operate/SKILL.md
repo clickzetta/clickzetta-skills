@@ -40,7 +40,8 @@ description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、编写
 | `ss eval-jobs [--page --page-size]` | 评估任务列表 | `singsight_list_eval_jobs` |
 | `ss eval-results JOB [--run-id R --order-by F --order ASC\|DESC --min-score --max-score --service-name --page --page-size]` | 逐条评估结果（分数、理由） | 无（MCP 未提供） |
 | `ss datasets` | 评估数据集列表（含 datasetTag） | `singsight_list_datasets` |
-| `ss create-dataset --name [--tag --description] [--yes]` | 创建空数据集（写） | `singsight_create_dataset` |
+| `ss create-dataset --name [--kind TRACE\|GOLDEN\|LEGACY --tag --description] [--yes]` | 创建空数据集；省略 kind 保持 LEGACY（写） | `singsight_create_dataset` |
+| `ss dataset-defaults [--yes]` | 幂等初始化项目默认 Golden/Trace 集合（写） | 无 |
 | `ss add-traces DS (--eval-job-id J [--job-scope --run-id --min-score --max-score] \| --trace-ids IDS) [--yes]` | 异步导入 Trace（写，可重试） | `singsight_add_traces_to_dataset` |
 | `ss import-status IMPORT [--wait SEC]` | 导入状态 | `singsight_get_dataset_import_status` |
 | `ss delete-eval-job JOB [--yes]` | 删除没有活跃运行的评估任务及其历史（写，不可恢复） | 无 |
@@ -55,7 +56,11 @@ description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、编写
 
 | 命令 | 作用 |
 |---|---|
-| `ss dataset-items DS` / `ss save-dataset-item DS --spec @sample.json` | 读取结构化样本 / 新增金标；编辑加 `--item-id` 和 spec 中的 `revision` |
+| `ss dataset-items DS [--query TEXT --status STATUS --source TRACE\|MANUAL]` | 查询样本；完整内容可用 `--full`，避免把截断摘要用于编辑 |
+| `ss dataset-stats DS` / `ss dataset-trace-spans DS TRACE_ID` | 样本状态计数 / 原始 Trace 快照，用于标注 |
+| `ss save-dataset-item DS --spec @sample.json [--item-id ID] [--yes]` | GOLDEN/LEGACY 新增人工用例；编辑所有类型的已有样本需完整 input 与 revision，spec 可含 status |
+| `ss dataset-item-status DS --items @refs.json --status CONFIRMED\|DRAFT\|ARCHIVED [--yes]` | 批量确认标注、转草稿或归档；refs 为 1—100 个 `{id,revision}` |
+| `ss collect-dataset-items SOURCE_DS --target-dataset-id GOLDEN_DS --items @refs.json [--yes]` | 将已标注样本收录到 Golden，保留来源；不改源样本 |
 | `ss replay-create --dataset-id DS --agent-version V --idempotency-key K` | 创建冻结轮次；可传 `--item-ids` 或 `--source-run-id` |
 | `ss replay-runs --dataset-id DS` / `ss replay-status RUN [--wait SEC]` | 轮次列表 / 状态 |
 | `ss replay-items RUN` / `ss replay-export RUN --output samples.json` | 分页读取执行输入 / 完整下载所有页，不截断输入，不含金标 |
@@ -69,20 +74,22 @@ description: "SingSight AI Agent 可观测与评估：查询 Trace/Span、编写
 
 回放写命令默认 dry run，`--yes` 执行。先展示指定项目、冻结轮次/样本数、Agent 版本、adapter、比较基线和评分口径。用户已授权完整回放时，在该范围内执行登记、回调和结束批次，不逐条重复确认；授权不覆盖额外样本、未知 adapter 或新的评分配置。只读下载可直接执行。
 
+数据集类型约束及默认集合→导入→标注→收录的完整命令见 [references/datasets.md](references/datasets.md)。TRACE 只新增真实 Trace 收藏/导入；已有 TRACE 人工样本继续可读、可编辑、可归档和收录，但不能通过新建接口再新增。GOLDEN 支持人工创建与明确收录，不直接导入原始 Trace；LEGACY 保持通用行为。来源和确认是独立信息：确认 TRACE 标注不代表已加入 Golden。遇到 HTTP 409/code 8106，按错误引导用户选择工作流，不自动切换集合、伪造 Trace 来源或重试同一写入。
+
 `replay-execute` 只接受与服务端冻结内容一致的导出文件；已有 attempt 或本地 journal 时拒绝整批重跑。恢复时先查 `replay-attempts` 和 journal，用 `replay-attempt-finish` 补报；新执行需显式创建新 attempt。不要因为回调超时再次调用 Agent。导出/执行接口不存在时，报告服务版本不支持，不能回退到重放截断的 Trace 预览。
 
 ## 必须遵守
 
 - **SQL**：只查 `schema-context` 返回的 schema 下的表；`ai_agent_trace_detail` 必须带 `event_time` 范围，`ai_agent_eval_dataset_detail` 必须带 `dataset_tag = '<datasetTag>'`；明细查询加 `LIMIT`，不超过 100。不要用 `--write`，本 skill 只读。
-- **写操作**（`create-evaluator`、`trigger-eval`、`rerun`、`stop-eval`、`update-schedule`、`pause-schedule`、`resume-schedule`、`create-dataset`、`add-traces` 和三个 `delete-*`）：先不带 `--yes` 运行，得到 `dry_run` 请求体；把关键参数（名称、评估器、数据源、样本量）给用户确认后，再用完全相同的参数加 `--yes` 执行。
+- **写操作**（`create-evaluator`、`trigger-eval`、`rerun`、`stop-eval`、`update-schedule`、`pause-schedule`、`resume-schedule`、`create-dataset`、`dataset-defaults`、`save-dataset-item`、`dataset-item-status`、`collect-dataset-items`、`add-traces` 和三个 `delete-*`）：先不带 `--yes` 运行，得到 `dry_run` 请求体；把关键参数（名称、评估器、数据源、样本量）给用户确认后，再用完全相同的参数加 `--yes` 执行。
 - **删除**只在用户明确要求删除某个对象时执行。dry run 返回 `target`（名称、状态、Trace 数等）和 `irreversible: true`，逐个向用户确认目标后再加 `--yes`。依赖顺序是评估任务 → 数据集 → 评估器：仍被评估任务引用的数据集或评估器会被拒绝（`TARGET_IN_USE`，返回引用它的 job id）；内置评估器不能删除；未结束的评估任务和有导入进行中的数据集也会被拒绝（`TARGET_BUSY`）。删除评估任务只删除任务记录，Lakehouse 中已写入的评估结果明细不会清理。
 - 创建评估器前按 [编写指南](references/evaluator-authoring.md) 核对变量、输出格式、分数范围和步骤。SQL 步骤仅适用于自定义评估器和 TRACE 粒度的线上 Trace 任务。
 - 定时任务按 [调度指南](references/schedule.md) 先执行 `schedule-preview`，说明频率、窗口及每次消耗的配额。调度过滤器不含时间，预览样本时补上最近完整窗口。修改或恢复调度会变更负责人。定时任务导入样本使用 `RESULTS` 和 `--run-id`。
 - `eval-results` 及 `add-traces --job-scope RESULTS` 默认取最近一次 COMPLETE 运行。重跑使用当前评估器配置，对比前检查 `promptHash`。删除任务会同时删除运行历史。
-- **触发评估前**用同一个 filter 或 dataset_id 运行 `ss preview`，把命中数量告诉用户。
+- **触发评估前**用同一个 filter 或 dataset_id 运行 `ss preview`，把命中数量告诉用户。`sampledTraces=0` 时停止执行并说明没有可评估的 Trace；人工金标通过回放采集新输出后再比较。任务 `COMPLETE` 只表示运行结束，仍须核对 `eval-runs` 的 `unitCount/errorCount` 和逐条结果，空结果不能报告为评分通过。
 - **不要自己拼评估 SQL**；评估只通过 `trigger-eval`。
 - **向数据集加 Trace** 优先用 `--eval-job-id`（如只收低分样本 `--max-score 0.5`）；`--trace-ids` 最多 100 条，只用于少量手工挑选的 Trace，不要把 SQL 查出的大批 trace_id 逐个传入。
-- **时间**一律用带时区的 UTC ISO 8601（如 `2026-11-19T00:00:00Z`）；向用户展示时说明是 UTC。
+- **时间**一律用带时区的 UTC ISO 8601（如 `2026-11-19T00:00:00Z`）；SQL 比较 `event_time` 时用 `CAST('2026-11-19T00:00:00Z' AS TIMESTAMP_LTZ)`。无时区的 `TIMESTAMP '...'` 会按 Lakehouse 会话时区解释，不能当作 UTC；向用户展示时说明时区。
 
 ## 输出约定
 
